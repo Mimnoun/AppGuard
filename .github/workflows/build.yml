@@ -11,9 +11,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -747,4 +747,64 @@ jobs:
                       setPadding(28, 36, 28, 36)
                       addView(statusText)
                       addView(permsStatusText)
-                      addView
+                      addView(usagePermBtn)
+                      addView(overlayPermBtn)
+                      addView(TextView(this@MainActivity).apply {
+                          text = "0. Importer l'APK cible depuis le téléphone :"
+                          textSize = 16f
+                          setPadding(0, 16, 0, 8)
+                      })
+                      addView(selectApkFileBtn)
+                      addView(importedApkInfo)
+                      addView(TextView(this@MainActivity).apply {
+                          text = "1. Ou choisir une application installée :"
+                          textSize = 16f
+                          setPadding(0, 16, 0, 8)
+                      })
+                      addView(selectedSummary)
+                      addView(listView)
+                      addView(TextView(this@MainActivity).apply {
+                          text = "2. Nom de la copie / règle :"
+                          textSize = 15f
+                          setPadding(0, 16, 0, 6)
+                      })
+                      addView(cloneNameInput)
+                      addView(dateTimeDisplay)
+                      addView(pickDateBtn)
+                      addView(pickTimeBtn)
+                      addView(createBtn)
+                      addView(launchBtn)
+                  }
+
+                  setContentView(ScrollView(this).apply { addView(container) })
+
+                  updatePermissionsLabel(permsStatusText)
+
+                  if (savedExpiry.isNotBlank() && savedTargetPkg.isNotBlank()) {
+                      startMonitorService()
+                      statusText.text = "Surveillance active sur $savedTargetPkg (limite :$savedExpiry)."
+                  } else {
+                      statusText.text = "Prêt : importez un APK ou sélectionnez une application cible."
+                  }
+              }
+
+              private fun importTargetApkFromUri(uri: Uri) {
+                  try {
+                      val destDir = File(filesDir, "imported_apks").apply { mkdirs() }
+                      val destFile = File(destDir, "target_selected.apk")
+                      contentResolver.openInputStream(uri)?.use { input ->
+                          FileOutputStream(destFile).use { output ->
+                              input.copyTo(output)
+                          }
+                      } ?: run {
+                          Toast.makeText(this, "Impossible de lire le fichier APK sélectionné.", Toast.LENGTH_SHORT).show()
+                          return
+                      }
+
+                      val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                          packageManager.getPackageArchiveInfo(
+                              destFile.absolutePath,
+                              PackageManager.PackageInfoFlags.of(0L)
+                          )
+                      } else {
+                          @Suppress("DEPRECATION
