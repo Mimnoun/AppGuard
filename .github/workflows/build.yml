@@ -129,176 +129,351 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/example/appexpiration/MainActivity.kt
           package com.example.appexpiration
 
+          import android.app.DatePickerDialog
+          import android.app.TimePickerDialog
           import android.content.Context
+          import android.content.Intent
           import android.content.pm.ApplicationInfo
           import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.drawable.Drawable
           import android.os.Build
           import android.os.Bundle
-          import android.widget.ArrayAdapter
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.BaseAdapter
           import android.widget.Button
           import android.widget.EditText
+          import android.widget.ImageView
           import android.widget.LinearLayout
-          import android.widget.Spinner
+          import android.widget.ListView
+          import android.widget.ScrollView
           import android.widget.TextView
+          import android.widget.Toast
           import androidx.appcompat.app.AlertDialog
           import androidx.appcompat.app.AppCompatActivity
           import java.net.HttpURLConnection
           import java.net.URL
           import java.time.Instant
-          import java.time.LocalDate
-          import java.time.ZoneOffset
-          import java.time.ZonedDateTime
+          import java.time.LocalDateTime
+          import java.time.ZoneId
           import java.time.format.DateTimeFormatter
+          import java.util.Calendar
           import java.util.Locale
           import java.util.concurrent.Executors
 
           class MainActivity : AppCompatActivity() {
 
               private val executor = Executors.newSingleThreadExecutor()
+              private val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 
-              data class AppItem(val label: String, val packageName: String) {
-                  override fun toString(): String = "$label ($packageName)"
-              }
+              data class AppEntry(
+                  val label: String,
+                  val packageName: String,
+                  val icon: Drawable
+              )
+
+              private var selectedApp: AppEntry? = null
+              private var chosenDateTime: LocalDateTime = LocalDateTime.now().plusHours(2)
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
 
                   val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-                  val savedExpiry = prefs.getString("expiry_date", "") ?: ""
-                  val savedTargetApp = prefs.getString("target_app", "") ?: ""
+                  val savedExpiry = prefs.getString("expiry_datetime", "") ?: ""
+                  val savedTargetPkg = prefs.getString("target_package", "") ?: ""
+                  val savedCloneName = prefs.getString("clone_name", "") ?: ""
 
-                  val statusView = TextView(this).apply {
-                      text = "Vérification de l'heure serveur..."
+                  if (savedExpiry.isNotBlank()) {
+                      try {
+                          chosenDateTime = LocalDateTime.parse(savedExpiry, formatter)
+                      } catch (_: Exception) {
+                      }
+                  }
+
+                  val statusText = TextView(this).apply {
+                      text = "Initialisation et vérification serveur..."
+                      textSize = 14f
+                      setPadding(0, 0, 0, 16)
+                  }
+
+                  val cloneNameInput = EditText(this).apply {
+                      hint = "Nom de la copie / version (ex: Copie limitée)"
+                      setText(savedCloneName)
+                  }
+
+                  val dateTimeDisplay = TextView(this).apply {
+                      text = "Date et heure limite : ${chosenDateTime.format(formatter)}"
                       textSize = 15f
-                      setPadding(24, 24, 24, 16)
+                      setPadding(0, 12, 0, 8)
                   }
 
-                  val spinner = Spinner(this)
-                  val dateInput = EditText(this).apply {
-                      hint = "Date limite (AAAA-MM-JJ), ex: 2026-12-31"
-                      setText(if (savedExpiry.isNotBlank()) savedExpiry else "2026-12-31")
+                  val pickDateBtn = Button(this).apply {
+                      text = "Choisir la date limite"
                   }
+
+                  val pickTimeBtn = Button(this).apply {
+                      text = "Choisir l'heure limite"
+                  }
+
                   val createBtn = Button(this).apply {
-                      text = "Créer la copie configurée avec date limite"
+                      text = "Créer la copie avec date & heure limite"
                   }
 
-                  val root = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(32, 48, 32, 32)
-                      addView(statusView)
-                      addView(TextView(this@MainActivity).apply {
-                          text = "1. Choisir une application installée :"
-                          setPadding(0, 12, 0, 8)
-                      })
-                      addView(spinner)
-                      addView(TextView(this@MainActivity).apply {
-                          text = "2. Définir la date limite (contrôlée par le serveur) :"
-                          setPadding(0, 20, 0, 8)
-                      })
-                      addView(dateInput)
-                      addView(Button(this@MainActivity).apply {
-                          text = "Enregistrer la date limite"
-                      }.also { saveBtn ->
-                          saveBtn.setOnClickListener {
-                              val selected = spinner.selectedItem as? AppItem
-                              val chosenDate = dateInput.text.toString().trim()
-                              prefs.edit()
-                                  .putString("target_app", selected?.packageName ?: "")
-                                  .putString("target_label", selected?.label ?: "")
-                                  .putString("expiry_date", chosenDate)
-                                  .apply()
-                              verifierEtatServeur(prefs, statusView)
+                  val launchBtn = Button(this).apply {
+                      text = "Ouvrir / Tester l'application créée"
+                  }
+
+                  val apps = loadInstalledApps()
+                  if (savedTargetPkg.isNotBlank()) {
+                      selectedApp = apps.find { it.packageName == savedTargetPkg }
+                  }
+                  if (selectedApp == null && apps.isNotEmpty()) {
+                      selectedApp = apps.first()
+                  }
+                  if (cloneNameInput.text.isNullOrBlank() && selectedApp != null) {
+                      cloneNameInput.setText("${selectedApp!!.label} (Limité)")
+                  }
+
+                  val selectedSummary = TextView(this).apply {
+                      text = selectedApp?.let { "Application choisie : ${it.label} (${it.packageName})" }
+                          ?: "Aucune application trouvée"
+                      setPadding(0, 8, 0, 12)
+                  }
+
+                  val listView = ListView(this).apply {
+                      layoutParams = LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT,
+                          560
+                      )
+                  }
+
+                  val adapter = object : BaseAdapter() {
+                      override fun getCount(): Int = apps.size
+                      override fun getItem(position: Int): Any = apps[position]
+                      override fun getItemId(position: Int): Long = position.toLong()
+                      override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                          val row = convertView as? LinearLayout ?: LinearLayout(this@MainActivity).apply {
+                              orientation = LinearLayout.HORIZONTAL
+                              setPadding(16, 16, 16, 16)
+                              addView(ImageView(this@MainActivity).apply {
+                                  id = View.generateViewId()
+                                  layoutParams = LinearLayout.LayoutParams(96, 96)
+                              })
+                              addView(LinearLayout(this@MainActivity).apply {
+                                  orientation = LinearLayout.VERTICAL
+                                  setPadding(24, 0, 0, 0)
+                                  addView(TextView(this@MainActivity).apply {
+                                      id = View.generateViewId()
+                                      textSize = 16f
+                                  })
+                                  addView(TextView(this@MainActivity).apply {
+                                      id = View.generateViewId()
+                                      textSize = 12f
+                                  })
+                              })
                           }
-                      })
-                      addView(createBtn)
-                  }
-                  setContentView(root)
 
-                  val installedApps = chargerApplicationsInstallees()
-                  val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, installedApps)
-                  spinner.adapter = adapter
-                  if (savedTargetApp.isNotBlank()) {
-                      val idx = installedApps.indexOfFirst { it.packageName == savedTargetApp }
-                      if (idx >= 0) spinner.setSelection(idx)
+                          val item = apps[position]
+                          val iconView = row.getChildAt(0) as ImageView
+                          val textCol = row.getChildAt(1) as LinearLayout
+                          val titleView = textCol.getChildAt(0) as TextView
+                          val pkgView = textCol.getChildAt(1) as TextView
+
+                          iconView.setImageDrawable(item.icon)
+                          titleView.text = item.label
+                          pkgView.text = item.packageName
+
+                          val isSelected = selectedApp?.packageName == item.packageName
+                          row.setBackgroundColor(if (isSelected) Color.parseColor("#263A82F6") else Color.TRANSPARENT)
+                          return row
+                      }
+                  }
+                  listView.adapter = adapter
+
+                  listView.setOnItemClickListener { _, _, position, _ ->
+                      val chosen = apps[position]
+                      selectedApp = chosen
+                      cloneNameInput.setText("${chosen.label} (Limité)")
+                      selectedSummary.text = "Application choisie : ${chosen.label} (${chosen.packageName})"
+                      adapter.notifyDataSetChanged()
+                  }
+
+                  pickDateBtn.setOnClickListener {
+                      DatePickerDialog(
+                          this,
+                          { _, year, month, dayOfMonth ->
+                              chosenDateTime = chosenDateTime
+                                  .withYear(year)
+                                  .withMonth(month + 1)
+                                  .withDayOfMonth(dayOfMonth)
+                              dateTimeDisplay.text = "Date et heure limite : ${chosenDateTime.format(formatter)}"
+                          },
+                          chosenDateTime.year,
+                          chosenDateTime.monthValue - 1,
+                          chosenDateTime.dayOfMonth
+                      ).show()
+                  }
+
+                  pickTimeBtn.setOnClickListener {
+                      TimePickerDialog(
+                          this,
+                          { _, hourOfDay, minute ->
+                              chosenDateTime = chosenDateTime
+                                  .withHour(hourOfDay)
+                                  .withMinute(minute)
+                              dateTimeDisplay.text = "Date et heure limite : ${chosenDateTime.format(formatter)}"
+                          },
+                          chosenDateTime.hour,
+                          chosenDateTime.minute,
+                          true
+                      ).show()
                   }
 
                   createBtn.setOnClickListener {
-                      val selected = spinner.selectedItem as? AppItem
-                      val chosenDate = dateInput.text.toString().trim()
-                      if (selected == null) {
-                          statusView.text = "Aucune application sélectionnée."
+                      val app = selectedApp
+                      if (app == null) {
+                          Toast.makeText(this, "Veuillez choisir une application dans la liste.", Toast.LENGTH_SHORT).show()
                           return@setOnClickListener
                       }
+                      val customName = cloneNameInput.text.toString().trim().ifEmpty { "${app.label} (Limité)" }
+                      val formattedLimit = chosenDateTime.format(formatter)
+
                       prefs.edit()
-                          .putString("target_app", selected.packageName)
-                          .putString("target_label", selected.label)
-                          .putString("expiry_date", chosenDate)
+                          .putString("target_package", app.packageName)
+                          .putString("target_label", app.label)
+                          .putString("clone_name", customName)
+                          .putString("expiry_datetime", formattedLimit)
                           .apply()
-                      verifierEtatServeur(prefs, statusView)
+
+                      Toast.makeText(
+                          this,
+                          "Créé : \"$customName\" jusqu'au $formattedLimit",
+                          Toast.LENGTH_LONG
+                      ).show()
+
+                      verifyAndRun(prefs, statusText, openTargetIfValid = false)
                   }
 
-                  verifierEtatServeur(prefs, statusView)
+                  launchBtn.setOnClickListener {
+                      verifyAndRun(prefs, statusText, openTargetIfValid = true)
+                  }
+
+                  val container = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(28, 36, 28, 36)
+                      addView(statusText)
+                      addView(TextView(this@MainActivity).apply {
+                          text = "1. Choisir une application (nom & logo) :"
+                          textSize = 16f
+                          setPadding(0, 0, 0, 8)
+                      })
+                      addView(selectedSummary)
+                      addView(listView)
+                      addView(TextView(this@MainActivity).apply {
+                          text = "2. Nom de la copie :"
+                          textSize = 15f
+                          setPadding(0, 16, 0, 6)
+                      })
+                      addView(cloneNameInput)
+                      addView(dateTimeDisplay)
+                      addView(pickDateBtn)
+                      addView(pickTimeBtn)
+                      addView(createBtn)
+                      addView(launchBtn)
+                  }
+
+                  setContentView(ScrollView(this).apply { addView(container) })
+
+                  if (savedExpiry.isNotBlank() && savedTargetPkg.isNotBlank()) {
+                      verifyAndRun(prefs, statusText, openTargetIfValid = false)
+                  } else {
+                      statusText.text = "Prêt : sélectionnez une application, une date et une heure."
+                  }
               }
 
-              private fun chargerApplicationsInstallees(): List<AppItem> {
+              private fun loadInstalledApps(): List<AppEntry> {
                   val pm = packageManager
-                  val packages = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                  val apps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                       pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
                   } else {
                       @Suppress("DEPRECATION")
                       pm.getInstalledApplications(0)
                   }
-                  return packages
-                      .filter { it.packageName != packageName }
+                  return apps
+                      .filter { info: ApplicationInfo ->
+                          info.packageName != packageName && pm.getLaunchIntentForPackage(info.packageName) != null
+                      }
                       .map { info: ApplicationInfo ->
                           val label = pm.getApplicationLabel(info)?.toString() ?: info.packageName
-                          AppItem(label, info.packageName)
+                          val icon = pm.getApplicationIcon(info)
+                          AppEntry(label, info.packageName, icon)
                       }
                       .sortedBy { it.label.lowercase(Locale.getDefault()) }
               }
 
-              private fun verifierEtatServeur(prefs: android.content.SharedPreferences, statusView: TextView) {
-                  executor.execute {
-                      val serverDate = recupererDateServeurUtc()
-                      val expiryStr = prefs.getString("expiry_date", "") ?: ""
-                      val targetLabel = prefs.getString("target_label", "") ?: ""
+              private fun verifyAndRun(
+                  prefs: android.content.SharedPreferences,
+                  statusText: TextView,
+                  openTargetIfValid: Boolean
+              ) {
+                  val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
+                  val targetPkg = prefs.getString("target_package", "") ?: ""
+                  val cloneName = prefs.getString("clone_name", "") ?: "Copie"
 
+                  if (expiryStr.isBlank() || targetPkg.isBlank()) {
+                      statusText.text = "Aucune configuration enregistrée."
+                      return
+                  }
+
+                  statusText.text = "Vérification de l'heure serveur pour \"$cloneName\"..."
+
+                  executor.execute {
+                      val serverNow = fetchServerLocalDateTime(ZoneId.systemDefault())
                       runOnUiThread {
-                          if (serverDate == null) {
-                              statusView.text = "Impossible de vérifier l'heure serveur (connexion requise)."
-                              afficherBlocage("Vérification serveur impossible", "L'application nécessite une connexion au serveur pour valider la date limite.")
+                          if (serverNow == null) {
+                              statusText.text = "Erreur : impossible de joindre le serveur pour vérifier l'heure."
+                              showBlockedDialog(
+                                  "Vérification serveur impossible",
+                                  "L'accès à \"$cloneName\" est bloqué car l'heure du serveur n'a pas pu être vérifiée."
+                              )
                               return@runOnUiThread
                           }
 
-                          val prefix = if (targetLabel.isNotBlank()) "App sélectionnée : $targetLabel\n" else ""
-                          statusView.text = "${prefix}Date serveur (UTC) : $serverDate\nDate limite : ${if (expiryStr.isBlank()) "Aucune" else expiryStr}"
+                          val limit = try {
+                              LocalDateTime.parse(expiryStr, formatter)
+                          } catch (_: Exception) {
+                              statusText.text = "Format date/heure invalide."
+                              return@runOnUiThread
+                          }
 
-                          if (expiryStr.isNotBlank()) {
-                              try {
-                                  val limitDate = LocalDate.parse(expiryStr)
-                                  if (!serverDate.isBefore(limitDate)) {
-                                      afficherBlocage(
-                                          "Application expirée",
-                                          "La date limite ($limitDate) est atteinte selon le serveur ($serverDate). L'application est bloquée."
-                                      )
-                                  }
-                              } catch (_: Exception) {
-                                  statusView.text = "Format de date invalide. Utilisez AAAA-MM-JJ."
+                          statusText.text = "Serveur : ${serverNow.format(formatter)} | Limite ($cloneName) : ${limit.format(formatter)}"
+
+                          if (!serverNow.isBefore(limit)) {
+                              showBlockedDialog(
+                                  "Application expirée",
+                                  "\"$cloneName\" est expirée depuis le ${limit.format(formatter)} (heure serveur : ${serverNow.format(formatter)}). Elle ne peut plus fonctionner."
+                              )
+                              return@runOnUiThread
+                          }
+
+                          if (openTargetIfValid) {
+                              val launchIntent = packageManager.getLaunchIntentForPackage(targetPkg)
+                              if (launchIntent != null) {
+                                  startActivity(launchIntent)
+                              } else {
+                                  Toast.makeText(this, "Impossible de lancer l'application cible.", Toast.LENGTH_SHORT).show()
                               }
                           }
                       }
                   }
               }
 
-              private fun recupererDateServeurUtc(): LocalDate? {
-                  val endpoints = listOf(
-                      "https://www.google.com",
-                      "https://cloudflare.com"
-                  )
-                  for (endpoint in endpoints) {
+              private fun fetchServerLocalDateTime(zoneId: ZoneId): LocalDateTime? {
+                  val urls = listOf("https://www.google.com", "https://cloudflare.com")
+                  for (u in urls) {
                       try {
-                          val url = URL(endpoint)
-                          val conn = (url.openConnection() as HttpURLConnection).apply {
+                          val conn = (URL(u).openConnection() as HttpURLConnection).apply {
                               requestMethod = "HEAD"
                               connectTimeout = 6000
                               readTimeout = 6000
@@ -307,22 +482,21 @@ jobs:
                           val dateHeader = conn.getHeaderField("Date")
                           conn.disconnect()
                           if (!dateHeader.isNullOrBlank()) {
-                              val zdt = ZonedDateTime.parse(dateHeader, DateTimeFormatter.RFC_1123_DATE_TIME)
-                              return zdt.withZoneSameInstant(ZoneOffset.UTC).toLocalDate()
+                              val instant = Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(dateHeader))
+                              return LocalDateTime.ofInstant(instant, zoneId)
                           }
                       } catch (_: Exception) {
-                          // Essayer l'endpoint suivant
                       }
                   }
                   return null
               }
 
-              private fun afficherBlocage(titre: String, message: String) {
+              private fun showBlockedDialog(title: String, message: String) {
                   AlertDialog.Builder(this)
-                      .setTitle(titre)
+                      .setTitle(title)
                       .setMessage(message)
                       .setCancelable(false)
-                      .setPositiveButton("Fermer") { _, _ ->
+                      .setPositiveButton("Fermer l'application") { _, _ ->
                           finishAffinity()
                       }
                       .show()
