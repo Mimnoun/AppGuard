@@ -111,6 +111,7 @@ jobs:
           cat << 'EOF' > app/src/main/res/values/strings.xml
           <resources>
               <string name="app_name">AppGuard</string>
+              <string name="vpn_service_name">Pare-feu AppGuard</string>
           </resources>
           EOF
 
@@ -125,6 +126,7 @@ jobs:
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
               <application
                   android:allowBackup="true"
@@ -132,11 +134,33 @@ jobs:
                   android:supportsRtl="true"
                   android:theme="@style/Theme.Material3.DayNight.NoActionBar">
 
+                  <receiver
+                      android:name=".BootReceiver"
+                      android:enabled="true"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                          <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                          <action android:name="android.intent.action.USER_PRESENT" />
+                      </intent-filter>
+                  </receiver>
+
                   <service
                       android:name=".BlockMonitorService"
                       android:enabled="true"
                       android:exported="false"
                       android:foregroundServiceType="specialUse" />
+
+                  <service
+                      android:name=".AppGuardBlockVpnService"
+                      android:enabled="true"
+                      android:exported="false"
+                      android:label="@string/vpn_service_name"
+                      android:permission="android.permission.BIND_VPN_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.net.VpnService" />
+                      </intent-filter>
+                  </service>
 
                   <activity
                       android:name=".MainActivity"
@@ -148,6 +172,105 @@ jobs:
                   </activity>
               </application>
           </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/appexpiration/BootReceiver.kt
+          package com.example.appexpiration
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+
+          class BootReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent?) {
+                  val prefs = context.getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                  val targetPkg = prefs.getString("target_package", "") ?: ""
+                  val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
+                  if (targetPkg.isNotBlank() && expiryStr.isNotBlank()) {
+                      try {
+                          context.startForegroundService(Intent(context, BlockMonitorService::class.java))
+                      } catch (_: Exception) {
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/appexpiration/AppGuardBlockVpnService.kt
+          package com.example.appexpiration
+
+          import android.content.Context
+          import android.content.Intent
+          import android.net.VpnService
+          import android.os.ParcelFileDescriptor
+          import java.time.LocalDateTime
+          import java.time.format.DateTimeFormatter
+
+          class AppGuardBlockVpnService : VpnService() {
+
+              private val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+              private var vpnInterface: ParcelFileDescriptor? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == "STOP_VPN") {
+                      closeVpn()
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+
+                  val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                  val vpnEnabled = prefs.getBoolean("vpn_block_enabled", false)
+                  val targetPkg = prefs.getString("target_package", "") ?: ""
+                  val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
+
+                  val isExpired = try {
+                      val limit = LocalDateTime.parse(expiryStr, formatter)
+                      !LocalDateTime.now().isBefore(limit)
+                  } catch (_: Exception) {
+                      false
+                  }
+
+                  if (!vpnEnabled || !isExpired || targetPkg.isBlank() || targetPkg == packageName) {
+                      closeVpn()
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+
+                  setupDisallowedVpn(targetPkg)
+                  return START_STICKY
+              }
+
+              private fun setupDisallowedVpn(targetPkg: String) {
+                  if (vpnInterface != null) return
+                  try {
+                      val builder = Builder()
+                          .setSession("AppGuardNetworkGuard")
+                          .addAddress("10.255.254.1", 32)
+                          .addRoute("0.0.0.0", 0)
+                          .setMtu(1400)
+                      try {
+                          builder.addDisallowedApplication(targetPkg)
+                      } catch (_: Exception) {
+                      }
+                      vpnInterface = builder.establish()
+                  } catch (_: Exception) {
+                      closeVpn()
+                  }
+              }
+
+              private fun closeVpn() {
+                  try {
+                      vpnInterface?.close()
+                  } catch (_: Exception) {
+                  }
+                  vpnInterface = null
+              }
+
+              override fun onDestroy() {
+                  closeVpn()
+                  super.onDestroy()
+              }
+          }
           EOF
 
           cat << 'EOF' > app/src/main/java/com/example/appexpiration/BlockMonitorService.kt
@@ -167,6 +290,7 @@ jobs:
           import android.os.Handler
           import android.os.IBinder
           import android.os.Looper
+          import android.os.SystemClock
           import android.provider.Settings
           import android.view.Gravity
           import android.view.View
@@ -193,7 +317,8 @@ jobs:
               private var windowManager: WindowManager? = null
               private var overlayView: View? = null
 
-              @Volatile private var cachedServerNow: LocalDateTime? = null
+              @Volatile private var cachedServerBaseTime: LocalDateTime? = null
+              @Volatile private var cachedServerElapsedMs: Long = 0L
               @Volatile private var lastServerCheckMs: Long = 0L
               @Volatile private var isFetchingServerTime: Boolean = false
 
@@ -203,7 +328,7 @@ jobs:
                           checkForegroundApp()
                       } catch (_: Exception) {
                       }
-                      handler.postDelayed(this, 800L)
+                      handler.postDelayed(this, 400L)
                   }
               }
 
@@ -236,27 +361,49 @@ jobs:
               private fun buildNotification(): Notification {
                   return NotificationCompat.Builder(this, channelId)
                       .setContentTitle("AppGuard actif")
-                      .setContentText("Surveillance de l'application cible en cours")
+                      .setContentText("Surveillance et protection de l'application cible actives")
                       .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
                       .setOngoing(true)
                       .build()
               }
 
               private fun refreshServerTimeAsync() {
-                  val nowMs = System.currentTimeMillis()
-                  if (isFetchingServerTime || nowMs - lastServerCheckMs < 30_000L) return
+                  val nowElapsed = SystemClock.elapsedRealtime()
+                  if (isFetchingServerTime || (lastServerCheckMs != 0L && nowElapsed - lastServerCheckMs < 30_000L)) {
+                      return
+                  }
                   isFetchingServerTime = true
-                  lastServerCheckMs = nowMs
+                  lastServerCheckMs = nowElapsed
                   executor.execute {
                       try {
+                          val fetchedAtElapsed = SystemClock.elapsedRealtime()
                           val serverTime = fetchServerLocalDateTime(ZoneId.systemDefault())
                           if (serverTime != null) {
-                              cachedServerNow = serverTime
+                              cachedServerBaseTime = serverTime
+                              cachedServerElapsedMs = fetchedAtElapsed
                           }
                       } catch (_: Exception) {
                       } finally {
                           isFetchingServerTime = false
                       }
+                  }
+              }
+
+              private fun getEffectiveNow(): LocalDateTime {
+                  val base = cachedServerBaseTime ?: return LocalDateTime.now()
+                  val elapsedSec = ((SystemClock.elapsedRealtime() - cachedServerElapsedMs) / 1000L).coerceAtLeast(0L)
+                  return base.plusSeconds(elapsedSec)
+              }
+
+              private fun syncVpnStateIfNeeded(prefs: android.content.SharedPreferences, isExpired: Boolean) {
+                  val vpnEnabled = prefs.getBoolean("vpn_block_enabled", false)
+                  if (!vpnEnabled) return
+                  try {
+                      val intent = Intent(this, AppGuardBlockVpnService::class.java).apply {
+                          if (!isExpired) action = "STOP_VPN"
+                      }
+                      startService(intent)
+                  } catch (_: Exception) {
                   }
               }
 
@@ -272,6 +419,16 @@ jobs:
                       return
                   }
 
+                  refreshServerTimeAsync()
+                  val effectiveNow = getEffectiveNow()
+                  val limit = try {
+                      LocalDateTime.parse(expiryStr, formatter)
+                  } catch (_: Exception) {
+                      return
+                  }
+                  val isExpired = !effectiveNow.isBefore(limit)
+                  syncVpnStateIfNeeded(prefs, isExpired)
+
                   val foregroundPkg = getCurrentForegroundPackage() ?: return
                   if (foregroundPkg == packageName) {
                       removeOverlay()
@@ -279,15 +436,7 @@ jobs:
                   }
 
                   if (foregroundPkg == targetPkg) {
-                      refreshServerTimeAsync()
-                      val effectiveNow = cachedServerNow ?: LocalDateTime.now()
-                      val limit = try {
-                          LocalDateTime.parse(expiryStr, formatter)
-                      } catch (_: Exception) {
-                          return
-                      }
-
-                      if (!effectiveNow.isBefore(limit)) {
+                      if (isExpired) {
                           showBlockOverlay(
                               title = "\"$targetLabel\" bloqué",
                               details = "Limite expirée le ${limit.format(formatter)} ($cloneName)."
@@ -303,7 +452,7 @@ jobs:
               private fun getCurrentForegroundPackage(): String? {
                   val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
                   val endTime = System.currentTimeMillis()
-                  val startTime = endTime - 30_000L
+                  val startTime = endTime - 300_000L
                   val events = usm.queryEvents(startTime, endTime) ?: return null
                   val event = UsageEvents.Event()
                   var lastPkg: String? = null
@@ -318,12 +467,15 @@ jobs:
 
               private fun showBlockOverlay(title: String, details: String) {
                   if (overlayView != null) return
-                  if (!Settings.canDrawOverlays(this)) return
+                  if (!Settings.canDrawOverlays(this)) {
+                      goHome()
+                      return
+                  }
 
                   val layout = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       gravity = Gravity.CENTER
-                      setBackgroundColor(Color.parseColor("#F2111827"))
+                      setBackgroundColor(Color.parseColor("#FF111827"))
                       setPadding(48, 48, 48, 48)
                   }
 
@@ -347,16 +499,12 @@ jobs:
                       text = "Retour à l'accueil"
                       setOnClickListener {
                           removeOverlay()
-                          val homeIntent = Intent(Intent.ACTION_MAIN).apply {
-                              addCategory(Intent.CATEGORY_HOME)
-                              flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                          }
-                          startActivity(homeIntent)
+                          goHome()
                       }
                   }
 
                   val openGuardBtn = Button(this).apply {
-                      text = "Ouvrir AppGuard"
+                      text = "Ouvrir AppGuard (Code requis)"
                       setOnClickListener {
                           removeOverlay()
                           val guardIntent = Intent(this@BlockMonitorService, MainActivity::class.java).apply {
@@ -382,13 +530,25 @@ jobs:
                       WindowManager.LayoutParams.MATCH_PARENT,
                       WindowManager.LayoutParams.MATCH_PARENT,
                       typeFlag,
-                      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                       PixelFormat.TRANSLUCENT
                   )
 
                   try {
                       windowManager?.addView(layout, params)
                       overlayView = layout
+                  } catch (_: Exception) {
+                      goHome()
+                  }
+              }
+
+              private fun goHome() {
+                  try {
+                      val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                          addCategory(Intent.CATEGORY_HOME)
+                          flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                      }
+                      startActivity(homeIntent)
                   } catch (_: Exception) {
                   }
               }
@@ -447,15 +607,18 @@ jobs:
           import android.graphics.Color
           import android.graphics.drawable.Drawable
           import android.net.Uri
+          import android.net.VpnService
           import android.os.Build
           import android.os.Bundle
           import android.os.Process
+          import android.os.SystemClock
           import android.provider.Settings
           import android.text.InputType
           import android.view.View
           import android.view.ViewGroup
           import android.widget.BaseAdapter
           import android.widget.Button
+          import android.widget.CheckBox
           import android.widget.EditText
           import android.widget.ImageView
           import android.widget.LinearLayout
@@ -478,6 +641,7 @@ jobs:
 
               private companion object {
                   const val ACCESS_CODE = "5972"
+                  const val REQUEST_VPN_CODE = 2041
               }
 
               private val executor = Executors.newSingleThreadExecutor()
@@ -503,6 +667,7 @@ jobs:
                   val savedExpiry = prefs.getString("expiry_datetime", "") ?: ""
                   val savedTargetPkg = prefs.getString("target_package", "") ?: ""
                   val savedCloneName = prefs.getString("clone_name", "") ?: ""
+                  val savedVpnEnabled = prefs.getBoolean("vpn_block_enabled", false)
 
                   if (savedExpiry.isNotBlank()) {
                       try {
@@ -538,6 +703,29 @@ jobs:
                               Uri.parse("package:$packageName")
                           )
                           startActivity(intent)
+                      }
+                  }
+
+                  val vpnCheckbox = CheckBox(this).apply {
+                      text = "Activer le blocage réseau (VPN) après expiration"
+                      isChecked = savedVpnEnabled
+                      setOnCheckedChangeListener { _, checked ->
+                          if (checked) {
+                              val prepareIntent = VpnService.prepare(this@MainActivity)
+                              if (prepareIntent != null) {
+                                  startActivityForResult(prepareIntent, REQUEST_VPN_CODE)
+                              } else {
+                                  prefs.edit().putBoolean("vpn_block_enabled", true).apply()
+                              }
+                          } else {
+                              prefs.edit().putBoolean("vpn_block_enabled", false).apply()
+                              try {
+                                  startService(Intent(this@MainActivity, AppGuardBlockVpnService::class.java).apply {
+                                      action = "STOP_VPN"
+                                  })
+                              } catch (_: Exception) {
+                              }
+                          }
                       }
                   }
 
@@ -692,6 +880,7 @@ jobs:
                           .putString("target_label", app.label)
                           .putString("clone_name", customName)
                           .putString("expiry_datetime", formattedLimit)
+                          .putBoolean("vpn_block_enabled", vpnCheckbox.isChecked)
                           .apply()
 
                       startMonitorService()
@@ -715,6 +904,7 @@ jobs:
                       addView(permsStatusText)
                       addView(usagePermBtn)
                       addView(overlayPermBtn)
+                      addView(vpnCheckbox)
                       addView(TextView(this@MainActivity).apply {
                           text = "1. Choisir une application cible (nom & logo) :"
                           textSize = 16f
@@ -751,6 +941,21 @@ jobs:
                   }
 
                   showPinLockDialog()
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == REQUEST_VPN_CODE) {
+                      val allowed = resultCode == RESULT_OK
+                      getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                          .edit()
+                          .putBoolean("vpn_block_enabled", allowed)
+                          .apply()
+                      if (!allowed) {
+                          Toast.makeText(this, "Autorisation VPN refusée.", Toast.LENGTH_SHORT).show()
+                      }
+                  }
               }
 
               override fun onResume() {
@@ -884,9 +1089,15 @@ jobs:
 
                   statusText.text = "Vérification de l'heure pour \"$targetLabel\" ($cloneName)..."
                   executor.execute {
+                      val fetchedAtElapsed = SystemClock.elapsedRealtime()
                       val serverNow = fetchServerLocalDateTime(ZoneId.systemDefault())
                       runOnUiThread {
-                          val effectiveNow = serverNow ?: LocalDateTime.now()
+                          val effectiveNow = if (serverNow != null) {
+                              val elapsedSec = ((SystemClock.elapsedRealtime() - fetchedAtElapsed) / 1000L).coerceAtLeast(0L)
+                              serverNow.plusSeconds(elapsedSec)
+                          } else {
+                              LocalDateTime.now()
+                          }
                           val limit = try {
                               LocalDateTime.parse(expiryStr, formatter)
                           } catch (_: Exception) {
