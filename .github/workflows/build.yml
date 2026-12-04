@@ -17,6 +17,17 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-8.7-${{ hashFiles('**/*.gradle.kts', 'gradle.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-8.7-
+            ${{ runner.os }}-gradle-
+
       - name: Preparer Android SDK et Gradle
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
@@ -952,7 +963,10 @@ jobs:
 
       - name: Compiler l APK
         run: |
-          gradle assembleDebug --stacktrace
+          if ! gradle assembleDebug --stacktrace; then
+            echo "Nouvelle tentative avec --offline si le cache est disponible..."
+            gradle assembleDebug --offline --stacktrace
+          fi
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload de l APK
