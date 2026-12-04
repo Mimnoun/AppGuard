@@ -132,7 +132,6 @@ jobs:
           import android.app.DatePickerDialog
           import android.app.TimePickerDialog
           import android.content.Context
-          import android.content.Intent
           import android.content.pm.ApplicationInfo
           import android.content.pm.PackageManager
           import android.graphics.Color
@@ -158,7 +157,6 @@ jobs:
           import java.time.LocalDateTime
           import java.time.ZoneId
           import java.time.format.DateTimeFormatter
-          import java.util.Calendar
           import java.util.Locale
           import java.util.concurrent.Executors
 
@@ -192,7 +190,7 @@ jobs:
                   }
 
                   val statusText = TextView(this).apply {
-                      text = "Initialisation et vérification serveur..."
+                      text = "Initialisation..."
                       textSize = 14f
                       setPadding(0, 0, 0, 16)
                   }
@@ -217,11 +215,11 @@ jobs:
                   }
 
                   val createBtn = Button(this).apply {
-                      text = "Créer la copie avec date & heure limite"
+                      text = "Enregistrer la limite pour l'application choisie"
                   }
 
                   val launchBtn = Button(this).apply {
-                      text = "Ouvrir / Tester l'application créée"
+                      text = "Ouvrir / Tester l'application choisie"
                   }
 
                   val apps = loadInstalledApps()
@@ -236,7 +234,7 @@ jobs:
                   }
 
                   val selectedSummary = TextView(this).apply {
-                      text = selectedApp?.let { "Application choisie : ${it.label} (${it.packageName})" }
+                      text = selectedApp?.let { "Application cible : ${it.label} (${it.packageName})" }
                           ?: "Aucune application trouvée"
                       setPadding(0, 8, 0, 12)
                   }
@@ -295,7 +293,7 @@ jobs:
                       val chosen = apps[position]
                       selectedApp = chosen
                       cloneNameInput.setText("${chosen.label} (Limité)")
-                      selectedSummary.text = "Application choisie : ${chosen.label} (${chosen.packageName})"
+                      selectedSummary.text = "Application cible : ${chosen.label} (${chosen.packageName})"
                       adapter.notifyDataSetChanged()
                   }
 
@@ -336,6 +334,10 @@ jobs:
                           Toast.makeText(this, "Veuillez choisir une application dans la liste.", Toast.LENGTH_SHORT).show()
                           return@setOnClickListener
                       }
+                      if (app.packageName == packageName) {
+                          Toast.makeText(this, "AppGuard ne peut pas se cibler lui-même.", Toast.LENGTH_SHORT).show()
+                          return@setOnClickListener
+                      }
                       val customName = cloneNameInput.text.toString().trim().ifEmpty { "${app.label} (Limité)" }
                       val formattedLimit = chosenDateTime.format(formatter)
 
@@ -348,15 +350,17 @@ jobs:
 
                       Toast.makeText(
                           this,
-                          "Créé : \"$customName\" jusqu'au $formattedLimit",
+                          "Limite enregistrée pour ${app.label} jusqu'au $formattedLimit",
                           Toast.LENGTH_LONG
                       ).show()
 
-                      verifyAndRun(prefs, statusText, openTargetIfValid = false)
+                      // Met à jour l'affichage sans bloquer AppGuard
+                      refreshStatus(prefs, statusText, openTargetIfValid = false)
                   }
 
                   launchBtn.setOnClickListener {
-                      verifyAndRun(prefs, statusText, openTargetIfValid = true)
+                      // Vérifie uniquement au moment d'ouvrir / tester l'application cible
+                      refreshStatus(prefs, statusText, openTargetIfValid = true)
                   }
 
                   val container = LinearLayout(this).apply {
@@ -364,14 +368,14 @@ jobs:
                       setPadding(28, 36, 28, 36)
                       addView(statusText)
                       addView(TextView(this@MainActivity).apply {
-                          text = "1. Choisir une application (nom & logo) :"
+                          text = "1. Choisir une application cible (nom & logo) :"
                           textSize = 16f
                           setPadding(0, 0, 0, 8)
                       })
                       addView(selectedSummary)
                       addView(listView)
                       addView(TextView(this@MainActivity).apply {
-                          text = "2. Nom de la copie :"
+                          text = "2. Nom de la copie / règle :"
                           textSize = 15f
                           setPadding(0, 16, 0, 6)
                       })
@@ -386,9 +390,9 @@ jobs:
                   setContentView(ScrollView(this).apply { addView(container) })
 
                   if (savedExpiry.isNotBlank() && savedTargetPkg.isNotBlank()) {
-                      verifyAndRun(prefs, statusText, openTargetIfValid = false)
+                      statusText.text = "Cible enregistrée : $savedTargetPkg (limite : $savedExpiry). AppGuard reste actif."
                   } else {
-                      statusText.text = "Prêt : sélectionnez une application, une date et une heure."
+                      statusText.text = "Prêt : sélectionnez une application cible, une date et une heure."
                   }
               }
 
@@ -412,31 +416,39 @@ jobs:
                       .sortedBy { it.label.lowercase(Locale.getDefault()) }
               }
 
-              private fun verifyAndRun(
+              private fun refreshStatus(
                   prefs: android.content.SharedPreferences,
                   statusText: TextView,
                   openTargetIfValid: Boolean
               ) {
                   val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
                   val targetPkg = prefs.getString("target_package", "") ?: ""
-                  val cloneName = prefs.getString("clone_name", "") ?: "Copie"
+                  val targetLabel = prefs.getString("target_label", targetPkg) ?: targetPkg
+                  val cloneName = prefs.getString("clone_name", "Copie") ?: "Copie"
 
                   if (expiryStr.isBlank() || targetPkg.isBlank()) {
                       statusText.text = "Aucune configuration enregistrée."
                       return
                   }
 
-                  statusText.text = "Vérification de l'heure serveur pour \"$cloneName\"..."
+                  if (targetPkg == packageName) {
+                      statusText.text = "Erreur : AppGuard ne peut pas être défini comme application cible."
+                      return
+                  }
+
+                  statusText.text = "Vérification de l'heure serveur pour \"$targetLabel\" ($cloneName)..."
 
                   executor.execute {
                       val serverNow = fetchServerLocalDateTime(ZoneId.systemDefault())
                       runOnUiThread {
                           if (serverNow == null) {
                               statusText.text = "Erreur : impossible de joindre le serveur pour vérifier l'heure."
-                              showBlockedDialog(
-                                  "Vérification serveur impossible",
-                                  "L'accès à \"$cloneName\" est bloqué car l'heure du serveur n'a pas pu être vérifiée."
-                              )
+                              if (openTargetIfValid) {
+                                  showTargetBlockedDialog(
+                                      "Lancement de \"$targetLabel\" bloqué",
+                                      "Impossible de vérifier l'heure serveur. L'ouverture de \"$targetLabel\" ($cloneName) est bloquée, mais AppGuard reste accessible."
+                                  )
+                              }
                               return@runOnUiThread
                           }
 
@@ -447,13 +459,17 @@ jobs:
                               return@runOnUiThread
                           }
 
-                          statusText.text = "Serveur : ${serverNow.format(formatter)} | Limite ($cloneName) : ${limit.format(formatter)}"
+                          val isExpired = !serverNow.isBefore(limit)
+                          val etatLabel = if (isExpired) "EXPIRÉE (BLOQUÉE)" else "ACTIVE"
+                          statusText.text = "Serveur : ${serverNow.format(formatter)} | $targetLabel : $etatLabel (limite : ${limit.format(formatter)})"
 
-                          if (!serverNow.isBefore(limit)) {
-                              showBlockedDialog(
-                                  "Application expirée",
-                                  "\"$cloneName\" est expirée depuis le ${limit.format(formatter)} (heure serveur : ${serverNow.format(formatter)}). Elle ne peut plus fonctionner."
-                              )
+                          if (isExpired) {
+                              if (openTargetIfValid) {
+                                  showTargetBlockedDialog(
+                                      "\"$targetLabel\" expirée et bloquée",
+                                      "L'application cible \"$targetLabel\" ($cloneName) est expirée depuis le ${limit.format(formatter)} (heure serveur : ${serverNow.format(formatter)}). Son lancement est bloqué ; AppGuard reste ouvert pour ajuster la limite."
+                                  )
+                              }
                               return@runOnUiThread
                           }
 
@@ -462,7 +478,7 @@ jobs:
                               if (launchIntent != null) {
                                   startActivity(launchIntent)
                               } else {
-                                  Toast.makeText(this, "Impossible de lancer l'application cible.", Toast.LENGTH_SHORT).show()
+                                  Toast.makeText(this, "Impossible de lancer l'application cible ($targetLabel).", Toast.LENGTH_SHORT).show()
                               }
                           }
                       }
@@ -491,13 +507,13 @@ jobs:
                   return null
               }
 
-              private fun showBlockedDialog(title: String, message: String) {
+              private fun showTargetBlockedDialog(title: String, message: String) {
                   AlertDialog.Builder(this)
                       .setTitle(title)
                       .setMessage(message)
-                      .setCancelable(false)
-                      .setPositiveButton("Fermer l'application") { _, _ ->
-                          finishAffinity()
+                      .setCancelable(true)
+                      .setPositiveButton("OK (Garder AppGuard ouvert)") { dialog, _ ->
+                          dialog.dismiss()
                       }
                       .show()
               }
