@@ -14,6 +14,10 @@ on:
         description: "Nom affiché de l'application cible"
         required: false
         default: "TargetApp Limited"
+      target_apk_url:
+        description: "URL directe vers un .apk (optionnel si un .apk est dans le dépôt)"
+        required: false
+        default: ""
 
 jobs:
   build-expiring-target:
@@ -28,39 +32,56 @@ jobs:
 
       - name: Preparer les outils (APKTool et Uber APK Signer)
         run: |
+          set -e
           mkdir -p tools
           wget -q https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -O tools/apktool
           chmod +x tools/apktool
 
-          APKTOOL_JAR_URL=$(curl -s https://api.github.com/repos/iBotPeaches/Apktool/releases/latest \
-            | grep "browser_download_url.*\.jar" \
-            | head -n 1 \
-            | cut -d '"' -f 4)
-          wget -q "$APKTOOL_JAR_URL" -O tools/apktool.jar
+          APKTOOL_JAR_URL=$(curl -fsSL https://api.github.com/repos/iBotPeaches/Apktool/releases/latest \
+            | grep -o 'https://[^"]*apktool[^"]*\.jar' \
+            | head -n 1)
+          test -n "$APKTOOL_JAR_URL"
+          curl -fsSL "$APKTOOL_JAR_URL" -o tools/apktool.jar
 
-          UBERSIGN_URL=$(curl -s https://api.github.com/repos/patrickfav/uber-apk-signer/releases/latest \
-            | grep "browser_download_url.*\.jar" \
-            | head -n 1 \
-            | cut -d '"' -f 4)
-          wget -q "$UBERSIGN_URL" -O tools/uber-apk-signer.jar
+          UBERSIGN_URL=$(curl -fsSL https://api.github.com/repos/patrickfav/uber-apk-signer/releases/latest \
+            | grep -o 'https://[^"]*uber-apk-signer[^"]*\.jar' \
+            | head -n 1)
+          test -n "$UBERSIGN_URL"
+          curl -fsSL "$UBERSIGN_URL" -o tools/uber-apk-signer.jar
 
-      - name: Verifier la presence de target-app.apk
+      - name: Recuperer ou localiser l APK cible
+        env:
+          TARGET_APK_URL: "${{ github.event.inputs.target_apk_url || '' }}"
         run: |
-          if [ ! -f "target-app.apk" ]; then
-            echo "ERREUR : placez le fichier APK de l'application cible à la racine du dépôt sous le nom target-app.apk"
-            exit 1
+          set -e
+          if [ -f "target-app.apk" ]; then
+            echo "Fichier target-app.apk trouvé à la racine."
+          else
+            FOUND_APK=$(find . -maxdepth 3 -type f -name "*.apk" ! -path "./target_signed_out/*" | head -n 1 || true)
+            if [ -n "$FOUND_APK" ]; then
+              echo "APK trouvé dans le dépôt : $FOUND_APK -> copie vers target-app.apk"
+              cp "$FOUND_APK" target-app.apk
+            elif [ -n "$TARGET_APK_URL" ]; then
+              echo "Téléchargement de l'APK depuis $TARGET_APK_URL"
+              curl -fsSL "$TARGET_APK_URL" -o target-app.apk
+            else
+              echo "ERREUR : aucun fichier .apk trouvé dans le dépôt ni dans target_apk_url."
+              echo "Ajoutez votre fichier APK dans le dépôt (ex: target-app.apk) ou renseignez target_apk_url lors du lancement manuel."
+              exit 1
+            fi
           fi
+          ls -lh target-app.apk
 
       - name: Decompiler et injecter la verification d expiration
         env:
           EXPIRY_LIMIT: "${{ github.event.inputs.expiry_datetime || '2026-12-31 23:59' }}"
           CUSTOM_LABEL: "${{ github.event.inputs.custom_app_name || '' }}"
         run: |
+          set -e
           java -jar tools/apktool.jar d -f target-app.apk -o target_decoded
 
           python3 - << 'EOF'
           import os
-          import re
           import xml.etree.ElementTree as ET
 
           manifest_path = "target_decoded/AndroidManifest.xml"
@@ -69,7 +90,6 @@ jobs:
           root = tree.getroot()
           ns = "{http://schemas.android.com/apk/res/android}"
 
-          # Ajouter la permission INTERNET si absente
           uses_perms = [
               el.attrib.get(f"{ns}name")
               for el in root.findall("uses-permission")
@@ -86,7 +106,6 @@ jobs:
           if custom_label:
               app_el.set(f"{ns}label", custom_label)
 
-          # Trouver l'activité LAUNCHER d'origine
           launcher_activity = None
           for act in app_el.findall("activity"):
               for intent_filter in act.findall("intent-filter"):
@@ -101,16 +120,6 @@ jobs:
           if launcher_activity is None:
               raise RuntimeError("Aucune activité MAIN/LAUNCHER trouvée dans AndroidManifest.xml")
 
-          orig_activity_name = launcher_activity.attrib.get(f"{ns}name")
-          package_name = root.attrib.get("package", "com.example.target")
-          if orig_activity_name.startswith("."):
-              full_orig_activity = package_name + orig_activity_name
-          elif "." not in orig_activity_name:
-              full_orig_activity = f"{package_name}.{orig_activity_name}"
-          else:
-              full_orig_activity = orig_activity_name
-
-          # Déplacer MAIN/LAUNCHER vers notre garde d'expiration
           for intent_filter in list(launcher_activity.findall("intent-filter")):
               actions = [a.attrib.get(f"{ns}name") for a in intent_filter.findall("action")]
               cats = [c.attrib.get(f"{ns}name") for c in intent_filter.findall("category")]
@@ -128,13 +137,13 @@ jobs:
           app_el.append(guard_activity)
 
           tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
-          print("ORIG_ACTIVITY=" + full_orig_activity)
           EOF
 
       - name: Compiler le module de verification en DEX et convertir en Smali
         env:
           EXPIRY_LIMIT: "${{ github.event.inputs.expiry_datetime || '2026-12-31 23:59' }}"
         run: |
+          set -e
           ORIG_ACTIVITY=$(python3 - << 'EOF'
           import xml.etree.ElementTree as ET
           ns = "{http://schemas.android.com/apk/res/android}"
@@ -264,12 +273,12 @@ jobs:
           D8_JAR=$(find "$ANDROID_HOME/build-tools" -name "d8.jar" | sort | tail -n 1)
           java -jar "$D8_JAR" --lib "$ANDROID_JAR" --output gate_dex $(find gate_classes -name "*.class")
 
-          # Injecter les classes DEX compilées dans le dossier smali décompilé
           java -jar tools/apktool.jar d -f gate_dex/classes.dex -o gate_smali
           cp -r gate_smali/smali_classes*/* target_decoded/smali/ 2>/dev/null || cp -r gate_smali/smali/* target_decoded/smali/
 
       - name: Recompiler et signer l APK cible
         run: |
+          set -e
           java -jar tools/apktool.jar b target_decoded -o target_unsigned.apk
           java -jar tools/uber-apk-signer.jar -a target_unsigned.apk --allowResign -o target_signed_out
 
