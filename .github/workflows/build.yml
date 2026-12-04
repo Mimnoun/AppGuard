@@ -9,27 +9,38 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+
       - uses: android-actions/setup-android@v3
-      - name: Creation du projet et compilation
+
+      - name: Installer Gradle
+        run: |
+          wget -q https://services.gradle.org/distributions/gradle-8.7-bin.zip
+          unzip -q gradle-8.7-bin.zip -d /opt/gradle
+          echo "/opt/gradle/gradle-8.7/bin" >> $GITHUB_PATH
+
+      - name: Generer les fichiers du projet
         run: |
           mkdir -p app/src/main/java/com/example/appexpiration
           mkdir -p app/src/main/res/values
           mkdir -p app/src/main/res/xml
 
-          python3 -c '
-          files = {
-              "settings.gradle.kts": """pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
           rootProject.name = "AppGuard"
-          include(":app")""",
+          include(":app")
+          EOF
 
-              "build.gradle.kts": """plugins {
+          cat << 'EOF' > build.gradle.kts
+          plugins {
               id("com.android.application") version "8.5.0" apply false
               id("org.jetbrains.kotlin.android") version "2.0.0" apply false
               id("org.jetbrains.kotlin.plugin.compose") version "2.0.0" apply false
-          }""",
+          }
+          EOF
 
-              "app/build.gradle.kts": """plugins {
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
               id("com.android.application")
               id("org.jetbrains.kotlin.android")
               id("org.jetbrains.kotlin.plugin.compose")
@@ -56,22 +67,28 @@ jobs:
               implementation("androidx.compose.ui:ui")
               implementation("androidx.compose.material3:material3")
               implementation("androidx.savedstate:savedstate-ktx:1.2.1")
-          }""",
+          }
+          EOF
 
-              "app/src/main/res/values/strings.xml": """<resources>
+          cat << 'EOF' > app/src/main/res/values/strings.xml
+          <resources>
               <string name="app_name">AppGuard Expiration</string>
               <string name="accessibility_service_description">Permet de bloquer les applications expirees.</string>
-          </resources>""",
+          </resources>
+          EOF
 
-              "app/src/main/res/xml/accessibility_service_config.xml": """<?xml version="1.0" encoding="utf-8"?>
+          cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
+          <?xml version="1.0" encoding="utf-8"?>
           <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
               android:accessibilityEventTypes="typeWindowStateChanged"
               android:accessibilityFeedbackType="feedbackGeneric"
               android:canRetrieveWindowContent="false"
               android:description="@string/accessibility_service_description"
-              android:notificationTimeout="100" />""",
+              android:notificationTimeout="100" />
+          EOF
 
-              "app/src/main/AndroidManifest.xml": """<?xml version="1.0" encoding="utf-8"?>
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
@@ -87,9 +104,11 @@ jobs:
                       <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_service_config" />
                   </service>
               </application>
-          </manifest>""",
+          </manifest>
+          EOF
 
-              "app/src/main/java/com/example/appexpiration/MainActivity.kt": """package com.example.appexpiration
+          cat << 'EOF' > app/src/main/java/com/example/appexpiration/MainActivity.kt
+          package com.example.appexpiration
 
           import android.accessibilityservice.AccessibilityService
           import android.accessibilityservice.AccessibilityServiceInfo
@@ -325,17 +344,11 @@ jobs:
               override val savedStateRegistry: SavedStateRegistry get() = ssrc.savedStateRegistry
               fun handleLifecycleEvent(e: Lifecycle.Event) = lr.handleLifecycleEvent(e)
               fun performRestore(s: Bundle?) = ssrc.performRestore(s)
-          }"""
           }
+          EOF
 
-          for path, content in files.items():
-              with open(path, "w") as f:
-                  f.write("\n".join(line.lstrip() for line in content.splitlines()))
-          '
-
-          gradle wrapper --gradle-version 8.7
-          chmod +x gradlew
-          ./gradlew assembleDebug
+      - name: Compiler l APK
+        run: gradle assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:
