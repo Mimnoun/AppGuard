@@ -1,5 +1,15 @@
 name: Creer Mon APK
-on: [push]
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      expiry_date:
+        description: 'Date limite pour le 2e APK (format AAAA-MM-JJ, ex: 2026-12-31)'
+        required: true
+        default: '2026-12-31'
 
 jobs:
   build:
@@ -33,8 +43,20 @@ jobs:
           EOF
 
           cat << 'EOF' > settings.gradle.kts
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
           rootProject.name = "AppGuard"
           include(":app")
           EOF
@@ -42,8 +64,7 @@ jobs:
           cat << 'EOF' > build.gradle.kts
           plugins {
               id("com.android.application") version "8.5.0" apply false
-              id("org.jetbrains.kotlin.android") version "2.0.0" apply false
-              id("org.jetbrains.kotlin.plugin.compose") version "2.0.0" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
           }
           EOF
 
@@ -51,66 +72,66 @@ jobs:
           plugins {
               id("com.android.application")
               id("org.jetbrains.kotlin.android")
-              id("org.jetbrains.kotlin.plugin.compose")
           }
+
+          val expiryDate = (project.findProperty("EXPIRY_DATE") as? String) ?: ""
+
           android {
               namespace = "com.example.appexpiration"
               compileSdk = 34
+
               defaultConfig {
                   applicationId = "com.example.appexpiration"
-                  minSdk = 24
+                  minSdk = 26
                   targetSdk = 34
                   versionCode = 1
                   versionName = "1.0"
+                  buildConfigField("String", "EXPIRY_DATE", "\"$expiryDate\"")
               }
-              buildFeatures { compose = true }
-              compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-              kotlinOptions { jvmTarget = "17" }
+
+              buildFeatures {
+                  buildConfig = true
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
           }
+
           dependencies {
               implementation("androidx.core:core-ktx:1.13.1")
-              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
-              implementation("androidx.activity:activity-compose:1.9.1")
-              implementation(platform("androidx.compose:compose-bom:2024.08.00"))
-              implementation("androidx.compose.ui:ui")
-              implementation("androidx.compose.material3:material3")
-              implementation("androidx.savedstate:savedstate-ktx:1.2.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("com.google.android.material:material:1.12.0")
           }
           EOF
 
           cat << 'EOF' > app/src/main/res/values/strings.xml
           <resources>
-              <string name="app_name">AppGuard Expiration</string>
-              <string name="accessibility_service_description">Permet de bloquer les applications expirees.</string>
+              <string name="app_name">AppGuard</string>
           </resources>
-          EOF
-
-          cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-              android:accessibilityEventTypes="typeWindowStateChanged"
-              android:accessibilityFeedbackType="feedbackGeneric"
-              android:canRetrieveWindowContent="false"
-              android:description="@string/accessibility_service_description"
-              android:notificationTimeout="100" />
           EOF
 
           cat << 'EOF' > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
-              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
-              <application android:allowBackup="true" android:label="AppGuard Expiration" android:supportsRtl="true" android:theme="@android:style/Theme.Material.NoActionBar">
-                  <activity android:name=".MainActivity" android:exported="true">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:allowBackup="true"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.Material3.DayNight.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
-                  <service android:name=".AppBlockerAccessibilityService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">
-                      <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
-                      <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_service_config" />
-                  </service>
               </application>
           </manifest>
           EOF
@@ -118,247 +139,71 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/example/appexpiration/MainActivity.kt
           package com.example.appexpiration
 
-          import android.accessibilityservice.AccessibilityService
-          import android.accessibilityservice.AccessibilityServiceInfo
-          import android.app.DatePickerDialog
-          import android.app.TimePickerDialog
-          import android.content.ComponentName
-          import android.content.Context
-          import android.content.Intent
-          import android.content.pm.ApplicationInfo
-          import android.content.pm.PackageManager
-          import android.graphics.PixelFormat
-          import android.net.Uri
-          import android.os.Build
           import android.os.Bundle
-          import android.provider.Settings
           import android.view.Gravity
-          import android.view.WindowManager
-          import android.view.accessibility.AccessibilityEvent
-          import androidx.activity.ComponentActivity
-          import androidx.activity.compose.setContent
-          import androidx.compose.foundation.Image
-          import androidx.compose.foundation.background
-          import androidx.compose.foundation.clickable
-          import androidx.compose.foundation.layout.*
-          import androidx.compose.foundation.lazy.LazyColumn
-          import androidx.compose.foundation.lazy.items
-          import androidx.compose.foundation.shape.RoundedCornerShape
-          import androidx.compose.material.icons.Icons
-          import androidx.compose.material.icons.filled.*
-          import androidx.compose.material3.*
-          import androidx.compose.runtime.*
-          import androidx.compose.ui.Alignment
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.draw.clip
-          import androidx.compose.ui.graphics.Color
-          import androidx.compose.ui.graphics.asImageBitmap
-          import androidx.compose.ui.platform.ComposeView
-          import androidx.compose.ui.platform.LocalContext
-          import androidx.compose.ui.text.font.FontWeight
-          import androidx.compose.ui.text.style.TextAlign
-          import androidx.compose.ui.unit.dp
-          import androidx.compose.ui.unit.sp
-          import androidx.core.graphics.drawable.toBitmap
-          import androidx.lifecycle.*
-          import androidx.savedstate.*
-          import java.text.SimpleDateFormat
-          import java.util.*
+          import android.widget.TextView
+          import androidx.appcompat.app.AlertDialog
+          import androidx.appcompat.app.AppCompatActivity
+          import java.time.LocalDate
 
-          data class AppItem(val name: String, val packageName: String, val icon: android.graphics.drawable.Drawable, val expirationTimestamp: Long? = null)
+          class MainActivity : AppCompatActivity() {
 
-          object ExpirationStorage {
-              private const val PREFS_NAME = "app_expiration_prefs"
-              fun setExpiration(context: Context, packageName: String, timestamp: Long) {
-                  context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putLong(packageName, timestamp).apply()
-              }
-              fun removeExpiration(context: Context, packageName: String) {
-                  context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(packageName).apply()
-              }
-              fun getExpiration(context: Context, packageName: String): Long? {
-                  val ts = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getLong(packageName, -1L)
-                  return if (ts == -1L) null else ts
-              }
-              fun isAppExpired(context: Context, packageName: String): Boolean {
-                  val expiration = getExpiration(context, packageName) ?: return false
-                  return System.currentTimeMillis() >= expiration
-              }
-          }
-
-          class MainActivity : ComponentActivity() {
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  setContent {
-                      MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF6366F1), background = Color(0xFF0F172A), surface = Color(0xFF1E293B), onSurface = Color.White)) {
-                          Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { AppExpirationScreen() }
-                      }
-                  }
-              }
-          }
 
-          @Composable
-          fun AppExpirationScreen() {
-              val context = LocalContext.current
-              var searchQuery by remember { mutableStateOf("") }
-              var appsList by remember { mutableStateOf<List<AppItem>>(emptyList()) }
-              var refreshTrigger by remember { mutableStateOf(0) }
-              var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
-              var hasAccessibilityPermission by remember { mutableStateOf(isAccessibilityServiceEnabled(context, AppBlockerAccessibilityService::class.java)) }
-
-              LaunchedEffect(refreshTrigger) {
-                  hasOverlayPermission = Settings.canDrawOverlays(context)
-                  hasAccessibilityPermission = isAccessibilityServiceEnabled(context, AppBlockerAccessibilityService::class.java)
-                  val pm = context.packageManager
-                  appsList = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-                      .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && it.packageName != context.packageName }
-                      .map { AppItem(pm.getApplicationLabel(it).toString(), it.packageName, pm.getApplicationIcon(it), ExpirationStorage.getExpiration(context, it.packageName)) }
-                      .sortedWith(compareBy({ it.expirationTimestamp == null }, { it.name.lowercase() }))
-              }
-
-              val filteredApps = remember(appsList, searchQuery) {
-                  if (searchQuery.isBlank()) appsList else appsList.filter { it.name.contains(searchQuery, ignoreCase = true) }
-              }
-
-              Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-                  Text("AppGuard Expiration", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                  Text("Definissez une date limite sur vos applications", fontSize = 13.sp, color = Color(0xFF94A3B8), modifier = Modifier.padding(bottom = 16.dp))
-                  if (!hasOverlayPermission || !hasAccessibilityPermission) {
-                      Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF331D2C)), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                          Column(modifier = Modifier.padding(12.dp)) {
-                              Text("Permissions requises pour bloquer", fontWeight = FontWeight.Bold, color = Color(0xFFFDA4AF), fontSize = 14.sp)
-                              Spacer(modifier = Modifier.height(8.dp))
-                              if (!hasOverlayPermission) {
-                                  Button(onClick = { context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48))) {
-                                      Text("1. Autoriser la superposition", fontSize = 12.sp)
-                                  }
-                              }
-                              if (!hasAccessibilityPermission) {
-                                  Spacer(modifier = Modifier.height(4.dp))
-                                  Button(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48))) {
-                                      Text("2. Activer accessibilite", fontSize = 12.sp)
-                                  }
-                              }
-                              TextButton(onClick = { refreshTrigger++ }, modifier = Modifier.align(Alignment.End)) { Text("Actualiser", color = Color.White, fontSize = 12.sp) }
+                  if (isAppExpired(BuildConfig.EXPIRY_DATE)) {
+                      AlertDialog.Builder(this)
+                          .setTitle("Application expirée")
+                          .setMessage("La date limite d'utilisation (${BuildConfig.EXPIRY_DATE}) est atteinte. L'application ne peut plus démarrer.")
+                          .setCancelable(false)
+                          .setPositiveButton("Quitter") { _, _ ->
+                              finishAffinity()
                           }
+                          .show()
+                      return
+                  }
+
+                  val tv = TextView(this).apply {
+                      text = if (BuildConfig.EXPIRY_DATE.isBlank()) {
+                          "AppGuard - Version standard (sans limite)"
+                      } else {
+                          "AppGuard - Valide jusqu'au ${BuildConfig.EXPIRY_DATE}"
                       }
-                      Spacer(modifier = Modifier.height(12.dp))
+                      textSize = 18f
+                      gravity = Gravity.CENTER
                   }
-                  OutlinedTextField(value = searchQuery, onValueChange = { searchQuery = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("Rechercher...", color = Color(0xFF64748B)) }, shape = RoundedCornerShape(12.dp), singleLine = true)
-                  Spacer(modifier = Modifier.height(16.dp))
-                  LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
-                      items(filteredApps, key = { it.packageName }) { app ->
-                          val isExpired = app.expirationTimestamp != null && System.currentTimeMillis() >= app.expirationTimestamp
-                          val dateFormat = remember { SimpleDateFormat("dd/MM/yyyy a HH:mm", Locale.getDefault()) }
-                          Card(colors = CardDefaults.cardColors(containerColor = if (isExpired) Color(0xFF2D1B22) else Color(0xFF1E293B)), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable {
-                              pickDateTime(context) { ts -> ExpirationStorage.setExpiration(context, app.packageName, ts); refreshTrigger++ }
-                          }) {
-                              Row(modifier = Modifier.padding(12.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                  Image(bitmap = app.icon.toBitmap(96, 96).asImageBitmap(), contentDescription = app.name, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
-                                  Spacer(modifier = Modifier.width(12.dp))
-                                  Column(modifier = Modifier.weight(1f)) {
-                                      Text(app.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
-                                      if (app.expirationTimestamp != null) {
-                                          val f = dateFormat.format(Date(app.expirationTimestamp))
-                                          Text(if (isExpired) "EXPIREE ($f)" else "Expire le : $f", fontSize = 12.sp, color = if (isExpired) Color(0xFFF43F5E) else Color(0xFF38BDF8))
-                                      } else {
-                                          Text("Aucune date d expiration", fontSize = 12.sp, color = Color(0xFF64748B))
-                                      }
-                                  }
-                                  if (app.expirationTimestamp != null) {
-                                      IconButton(onClick = { ExpirationStorage.removeExpiration(context, app.packageName); refreshTrigger++ }) {
-                                          Icon(Icons.Default.Delete, contentDescription = null, tint = Color(0xFF94A3B8))
-                                      }
-                                  } else {
-                                      Icon(Icons.Default.Lock, contentDescription = null, tint = Color(0xFF6366F1), modifier = Modifier.padding(8.dp))
-                                  }
-                              }
-                          }
-                      }
+                  setContentView(tv)
+              }
+
+              private fun isAppExpired(expiryDateStr: String): Boolean {
+                  if (expiryDateStr.isBlank()) return false
+                  return try {
+                      val limitDate = LocalDate.parse(expiryDateStr)
+                      val today = LocalDate.now()
+                      !today.isBefore(limitDate)
+                  } catch (_: Exception) {
+                      false
                   }
               }
-          }
-
-          fun pickDateTime(context: Context, onSelected: (Long) -> Unit) {
-              val c = Calendar.getInstance()
-              DatePickerDialog(context, { _, y, m, d ->
-                  c.set(y, m, d)
-                  TimePickerDialog(context, { _, h, min -> c.set(Calendar.HOUR_OF_DAY, h); c.set(Calendar.MINUTE, min); c.set(Calendar.SECOND, 0); onSelected(c.timeInMillis) }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), true).show()
-              }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show()
-          }
-
-          fun isAccessibilityServiceEnabled(context: Context, service: Class<out AccessibilityService>): Boolean {
-              val expected = ComponentName(context, service)
-              val enabled = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
-              return enabled.split(":").any { ComponentName.unflattenFromString(it) == expected }
-          }
-
-          class AppBlockerAccessibilityService : AccessibilityService() {
-              private var windowManager: WindowManager? = null
-              private var overlayView: ComposeView? = null
-              private var currentlyBlockedPackage: String? = null
-
-              override fun onServiceConnected() {
-                  super.onServiceConnected()
-                  windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-                  serviceInfo = AccessibilityServiceInfo().apply { eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED; feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC; notificationTimeout = 100 }
-              }
-
-              override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-                  if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                      val pkg = event.packageName?.toString() ?: return
-                      if (pkg == this.packageName) { removeOverlay(); return }
-                      if (ExpirationStorage.isAppExpired(this, pkg)) {
-                          if (currentlyBlockedPackage != pkg) showOverlay(pkg)
-                      } else removeOverlay()
-                  }
-              }
-
-              private fun showOverlay(pkg: String) {
-                  if (!Settings.canDrawOverlays(this)) return
-                  removeOverlay()
-                  currentlyBlockedPackage = pkg
-                  val appName = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() } catch (e: Exception) { pkg }
-                  val params = WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.CENTER }
-                  val owner = OverlayLifecycleOwner().apply { performRestore(null); handleLifecycleEvent(Lifecycle.Event.ON_CREATE); handleLifecycleEvent(Lifecycle.Event.ON_START); handleLifecycleEvent(Lifecycle.Event.ON_RESUME) }
-                  overlayView = ComposeView(this).apply {
-                      setViewTreeLifecycleOwner(owner); setViewTreeSavedStateRegistryOwner(owner)
-                      setContent {
-                          Box(modifier = Modifier.fillMaxSize().background(Color(0xF20F172A)).padding(24.dp), contentAlignment = Alignment.Center) {
-                              Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                  Icon(Icons.Default.Lock, contentDescription = null, tint = Color(0xFFF43F5E), modifier = Modifier.size(72.dp))
-                                  Spacer(modifier = Modifier.height(16.dp))
-                                  Text("Application Expiree", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                                  Spacer(modifier = Modifier.height(8.dp))
-                                  Text("La date d expiration pour $appName est depassee.", fontSize = 15.sp, color = Color(0xFFCBD5E1), textAlign = TextAlign.Center)
-                                  Spacer(modifier = Modifier.height(28.dp))
-                                  Button(onClick = { performGlobalAction(GLOBAL_ACTION_HOME); removeOverlay() }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6366F1))) { Text("Retour a l accueil") }
-                              }
-                          }
-                      }
-                  }
-                  try { windowManager?.addView(overlayView, params) } catch (e: Exception) {}
-              }
-
-              private fun removeOverlay() {
-                  overlayView?.let { try { windowManager?.removeView(it) } catch (e: Exception) {}; overlayView = null; currentlyBlockedPackage = null }
-              }
-              override fun onInterrupt() { removeOverlay() }
-          }
-
-          private class OverlayLifecycleOwner : LifecycleOwner, SavedStateRegistryOwner {
-              private val lr = LifecycleRegistry(this)
-              private val ssrc = SavedStateRegistryController.create(this)
-              override val lifecycle: Lifecycle get() = lr
-              override val savedStateRegistry: SavedStateRegistry get() = ssrc.savedStateRegistry
-              fun handleLifecycleEvent(e: Lifecycle.Event) = lr.handleLifecycleEvent(e)
-              fun performRestore(s: Bundle?) = ssrc.performRestore(s)
           }
           EOF
 
-      - name: Compiler l APK
-        run: gradle assembleDebug
+      - name: Compiler les deux APK
+        env:
+          EXPIRY_DATE: ${{ github.event.inputs.expiry_date || '2026-12-31' }}
+        run: |
+          mkdir -p artifacts_out
 
-      - uses: actions/upload-artifact@v4
+          # 1. Compilation de l'APK standard (sans date limite)
+          gradle assembleDebug -PEXPIRY_DATE=""
+          cp app/build/outputs/apk/debug/app-debug.apk artifacts_out/AppGuard-standard.apk
+
+          # 2. Compilation de l'APK avec date limite
+          gradle assembleDebug -PEXPIRY_DATE="$EXPIRY_DATE"
+          cp app/build/outputs/apk/debug/app-debug.apk "artifacts_out/AppGuard-expire-$EXPIRY_DATE.apk"
+
+      - name: Upload des APK
+        uses: actions/upload-artifact@v4
         with:
-          name: Mon-Application-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: AppGuard-APKs
+          path: artifacts_out/*.apk
