@@ -9,7 +9,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -18,12 +18,14 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Preparer Android SDK
+      - name: Preparer Android SDK et Gradle
         run: |
           set -e
-          echo "Acceptation des licences Android SDK..."
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true
-          echo "SDK prêt."
+          wget -q https://services.gradle.org/distributions/gradle-8.7-bin.zip -O /tmp/gradle-8.7-bin.zip
+          unzip -q /tmp/gradle-8.7-bin.zip -d /opt/gradle
+          /opt/gradle/gradle-8.7/bin/gradle wrapper --gradle-version 8.7 --no-daemon
+          chmod +x gradlew
 
       - name: Generer les fichiers du projet
         run: |
@@ -346,7 +348,4 @@ jobs:
                           removeOverlay()
                           val homeIntent = Intent(Intent.ACTION_MAIN).apply {
                               addCategory(Intent.CATEGORY_HOME)
-                              flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                          }
-                          startActivity(homeIntent)
-                      }
+                              flags =
