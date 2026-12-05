@@ -23,12 +23,12 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-v6-gradle-8.7-${{ hashFiles('**/*.gradle.kts', 'gradle.properties') }}
+          key: ${{ runner.os }}-v7-gradle-8.7-${{ hashFiles('**/*.gradle.kts', 'gradle.properties') }}
           restore-keys: |
-            ${{ runner.os }}-v6-gradle-8.7-${{ runner.os }}-v6-gradle-
+            ${{ runner.os }}-v7-gradle-8.7-${{ runner.os }}-v7-gradle-
 
       - name: Preparer Android SDK et Gradle
-        run: |
+        run: |-
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" || true
           wget -q https://services.gradle.org/distributions/gradle-8.7-bin.zip
@@ -36,930 +36,852 @@ jobs:
           echo "/opt/gradle/gradle-8.7/bin" >> $GITHUB_PATH
 
       - name: Generer les fichiers du projet
-        run: |
+        run: |-
           mkdir -p app/src/main/java/com/example/appexpiration
           mkdir -p app/src/main/res/values
           mkdir -p app/src/main/res/xml
 
           cat << 'EOF' > gradle.properties
-org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
-android.useAndroidX=true
-kotlin.code.style=official
-android.nonTransitiveRClass=true
-EOF
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF
 
           cat << 'EOF' > settings.gradle.kts
-pluginManagement {
-    repositories {
-        google()
-        mavenCentral()
-        gradlePluginPortal()
-    }
-}
-dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories {
-        google()
-        mavenCentral()
-    }
-}
-rootProject.name = "AppGuard"
-include(":app")
-EOF
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "AppGuard"
+          include(":app")
+          EOF
 
           cat << 'EOF' > build.gradle.kts
-plugins {
-    id("com.android.application") version "8.5.0" apply false
-    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
-}
-EOF
+          plugins {
+              id("com.android.application") version "8.5.0" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
 
           cat << 'EOF' > app/build.gradle.kts
-plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-}
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
 
-android {
-    namespace = "com.example.appexpiration"
-    compileSdk = 34
+          android {
+              namespace = "com.example.appexpiration"
+              compileSdk = 34
 
-    defaultConfig {
-        applicationId = "com.example.appexpiration"
-        minSdk = 26
-        targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
-    }
+              defaultConfig {
+                  applicationId = "com.example.appexpiration"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
 
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-}
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
 
-dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("com.google.android.material:material:1.12.0")
-}
-EOF
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("com.google.android.material:material:1.12.0")
+          }
+          EOF
 
           cat << 'EOF' > app/src/main/res/values/strings.xml
-<resources>
-    <string name="app_name">AppGuard</string>
-    <string name="vpn_service_name">Pare-feu AppGuard</string>
-    <string name="accessibility_service_label">AppGuard Anti-Désinstallation</string>
-</resources>
-EOF
+          <resources>
+              <string name="app_name">AppGuard</string>
+              <string name="vpn_service_name">Pare-feu AppGuard</string>
+              <string name="accessibility_service_label">AppGuard Anti-Désinstallation</string>
+          </resources>
+          EOF
 
           cat << 'EOF' > app/src/main/res/xml/device_admin.xml
-<?xml version="1.0" encoding="utf-8"?>
-<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-policies>
-        <force-lock />
-    </uses-policies>
-</device-admin>
-EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-policies>
+                  <force-lock />
+              </uses-policies>
+          </device-admin>
+          EOF
 
           cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
-<?xml version="1.0" encoding="utf-8"?>
-<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
-    android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
-    android:canRetrieveWindowContent="true"
-    android:notificationTimeout="100"
-    android:packageNames="com.android.settings,com.android.packageinstaller,com.google.android.packageinstaller,com.samsung.android.packageinstaller,com.miui.securitycenter" />
-EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
+              android:canRetrieveWindowContent="true"
+              android:notificationTimeout="100"
+              android:packageNames="com.android.settings,com.android.packageinstaller,com.google.android.packageinstaller,com.samsung.android.packageinstaller,com.miui.securitycenter" />
+          EOF
 
           cat << 'EOF' > app/src/main/AndroidManifest.xml
-<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:tools="http://schemas.android.com/tools">
 
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
-    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+              <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 
-    <application
-        android:allowBackup="true"
-        android:label="@string/app_name"
-        android:supportsRtl="true"
-        android:theme="@style/Theme.Material3.DayNight.NoActionBar">
+              <application
+                  android:allowBackup="true"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.Material3.DayNight.NoActionBar">
 
-        <activity
-            android:name=".PinUninstallActivity"
-            android:excludeFromRecents="true"
-            android:exported="false" />
+                  <activity
+                      android:name=".PinUninstallActivity"
+                      android:excludeFromRecents="true"
+                      android:exported="false" />
 
-        <receiver
-            android:name=".AppGuardAdminReceiver"
-            android:exported="true"
-            android:permission="android.permission.BIND_DEVICE_ADMIN">
-            <meta-data
-                android:name="android.app.device_admin"
-                android:resource="@xml/device_admin" />
-            <intent-filter>
-                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
-            </intent-filter>
-        </receiver>
+                  <receiver
+                      android:name=".AppGuardAdminReceiver"
+                      android:exported="true"
+                      android:permission="android.permission.BIND_DEVICE_ADMIN">
+                      <meta-data
+                          android:name="android.app.device_admin"
+                          android:resource="@xml/device_admin" />
+                      <intent-filter>
+                          <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+                      </intent-filter>
+                  </receiver>
 
-        <service
-            android:name=".UninstallGuardService"
-            android:exported="true"
-            android:label="@string/accessibility_service_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_service_config" />
-        </service>
+                  <service
+                      android:name=".UninstallGuardService"
+                      android:exported="true"
+                      android:label="@string/accessibility_service_label"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config" />
+                  </service>
 
-        <receiver
-            android:name=".BootReceiver"
-            android:enabled="true"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-                <action android:name="android.intent.action.USER_PRESENT" />
-            </intent-filter>
-        </receiver>
+                  <receiver
+                      android:name=".BootReceiver"
+                      android:enabled="true"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                          <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                          <action android:name="android.intent.action.USER_PRESENT" />
+                      </intent-filter>
+                  </receiver>
 
-        <service
-            android:name=".BlockMonitorService"
-            android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="app_expiration_monitoring" />
-        </service>
+                  <service
+                      android:name=".BlockMonitorService"
+                      android:enabled="true"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="app_expiration_monitoring" />
+                  </service>
 
-        <service
-            android:name=".AppGuardBlockVpnService"
-            android:enabled="true"
-            android:exported="false"
-            android:label="@string/vpn_service_name"
-            android:permission="android.permission.BIND_VPN_SERVICE">
-            <intent-filter>
-                <action android:name="android.net.VpnService" />
-            </intent-filter>
-        </service>
+                  <service
+                      android:name=".AppGuardBlockVpnService"
+                      android:enabled="true"
+                      android:exported="false"
+                      android:label="@string/vpn_service_name"
+                      android:permission="android.permission.BIND_VPN_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.net.VpnService" />
+                      </intent-filter>
+                  </service>
 
-        <activity
-            android:name=".MainActivity"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-    </application>
-</manifest>
-EOF
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
 
           cat << 'EOF' > app/src/main/java/com/example/appexpiration/UninstallAuthState.kt
-package com.example.appexpiration
+          package com.example.appexpiration
 
-object UninstallAuthState {
-    const val UNINSTALL_PIN = "5972"
+          object UninstallAuthState {
+              const val UNINSTALL_PIN = "5972"
 
-    @Volatile
-    private var unlockUntilMillis: Long = 0L
+              @Volatile
+              private var unlockUntilMillis: Long = 0L
 
-    fun unlockForUninstall(durationMillis: Long = 60_000L) {
-        unlockUntilMillis = System.currentTimeMillis() + durationMillis
-    }
+              fun unlockForUninstall(durationMillis: Long = 60_000L) {
+                  unlockUntilMillis = System.currentTimeMillis() + durationMillis
+              }
 
-    fun isUnlocked(): Boolean {
-        return System.currentTimeMillis() < unlockUntilMillis
-    }
-}
-EOF
+              fun isUnlocked(): Boolean {
+                  return System.currentTimeMillis() < unlockUntilMillis
+              }
+          }
+          EOF
 
           cat << 'EOF' > app/src/main/java/com/example/appexpiration/AppGuardAdminReceiver.kt
-package com.example.appexpiration
+          package com.example.appexpiration
 
-import android.app.admin.DeviceAdminReceiver
-import android.content.Context
-import android.content.Intent
+          import android.app.admin.DeviceAdminReceiver
+          import android.content.Context
+          import android.content.Intent
 
-class AppGuardAdminReceiver : DeviceAdminReceiver() {
-    override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
-        return "Validation requise pour désactiver la protection AppGuard."
-    }
-}
-EOF
+          class AppGuardAdminReceiver : DeviceAdminReceiver() {
+              override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
+                  return "Validation requise pour désactiver la protection AppGuard."
+              }
+          }
+          EOF
 
           cat << 'EOF' > app/src/main/java/com/example/appexpiration/UninstallGuardService.kt
-package com.example.appexpiration
+          package com.example.appexpiration
 
-import android.accessibilityservice.AccessibilityService
-import android.content.Intent
-import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
+          import android.accessibilityservice.AccessibilityService
+          import android.content.Intent
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
 
-class UninstallGuardService : AccessibilityService() {
+          class UninstallGuardService : AccessibilityService() {
 
-    private var lastTriggerTime = 0L
+              private var lastTriggerTime = 0L
 
-    private val watchedPackages = setOf(
-        "com.android.settings",
-        "com.android.packageinstaller",
-        "com.google.android.packageinstaller",
-        "com.samsung.android.packageinstaller",
-        "com.miui.securitycenter"
-    )
+              private val watchedPackages = setOf(
+                  "com.android.settings",
+                  "com.android.packageinstaller",
+                  "com.google.android.packageinstaller",
+                  "com.samsung.android.packageinstaller",
+                  "com.miui.securitycenter"
+              )
 
-    private val dangerKeywords = listOf(
-        "désinstaller", "uninstall",
-        "désactiver", "deactivate",
-        "forcer l'arrêt", "force stop",
-        "administrateur", "device admin",
-        "supprimer cette application"
-    )
+              private val dangerKeywords = listOf(
+                  "désinstaller", "uninstall",
+                  "désactiver", "deactivate",
+                  "forcer l'arrêt", "force stop",
+                  "administrateur", "device admin",
+                  "supprimer cette application"
+              )
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || UninstallAuthState.isUnlocked()) return
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+                  if (event == null || UninstallAuthState.isUnlocked()) return
 
-        val pkgName = event.packageName?.toString() ?: return
-        if (pkgName !in watchedPackages) return
+                  val pkgName = event.packageName?.toString() ?: return
+                  if (pkgName !in watchedPackages) return
 
-        val className = event.className?.toString().orEmpty()
-        val rootNode = rootInActiveWindow ?: return
+                  val className = event.className?.toString().orEmpty()
+                  val rootNode = rootInActiveWindow ?: return
 
-        val isDeviceAdminScreen = className.contains("DeviceAdmin", ignoreCase = true)
-        val screenText = collectNodeText(rootNode).lowercase()
+                  val isDeviceAdminScreen = className.contains("DeviceAdmin", ignoreCase = true)
+                  val screenText = collectNodeText(rootNode).lowercase()
 
-        val mentionsAppGuard = screenText.contains("appguard") ||
-            screenText.contains(packageName.lowercase())
-        val hasDangerAction = dangerKeywords.any { screenText.contains(it) }
+                  val mentionsAppGuard = screenText.contains("appguard") ||
+                      screenText.contains(packageName.lowercase())
+                  val hasDangerAction = dangerKeywords.any { screenText.contains(it) }
 
-        if ((mentionsAppGuard && hasDangerAction) || (isDeviceAdminScreen && mentionsAppGuard)) {
-            val now = System.currentTimeMillis()
-            if (now - lastTriggerTime > 800L) {
-                lastTriggerTime = now
-                performGlobalAction(GLOBAL_ACTION_HOME)
+                  if ((mentionsAppGuard && hasDangerAction) || (isDeviceAdminScreen && mentionsAppGuard)) {
+                      val now = System.currentTimeMillis()
+                      if (now - lastTriggerTime > 800L) {
+                          lastTriggerTime = now
+                          performGlobalAction(GLOBAL_ACTION_HOME)
 
-                val intent = Intent(this, PinUninstallActivity::class.java).apply {
-                    addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    )
-                }
-                startActivity(intent)
-            }
-        }
-    }
+                          val intent = Intent(this, PinUninstallActivity::class.java).apply {
+                              addFlags(
+                                  Intent.FLAG_ACTIVITY_NEW_TASK or
+                                      Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                      Intent.FLAG_ACTIVITY_SINGLE_TOP
+                              )
+                          }
+                          startActivity(intent)
+                      }
+                  }
+              }
 
-    private fun collectNodeText(node: AccessibilityNodeInfo?): String {
-        if (node == null) return ""
-        val sb = StringBuilder()
-        node.text?.let { sb.append(it).append(' ') }
-        node.contentDescription?.let { sb.append(it).append(' ') }
-        for (i in 0 until node.childCount) {
-            sb.append(collectNodeText(node.getChild(i)))
-        }
-        return sb.toString()
-    }
+              private fun collectNodeText(node: AccessibilityNodeInfo?): String {
+                  if (node == null) return ""
+                  val sb = StringBuilder()
+                  node.text?.let { sb.append(it).append(' ') }
+                  node.contentDescription?.let { sb.append(it).append(' ') }
+                  for (i in 0 until node.childCount) {
+                      sb.append(collectNodeText(node.getChild(i)))
+                  }
+                  return sb.toString()
+              }
 
-    override fun onInterrupt() {
-    }
-}
-EOF
+              override fun onInterrupt() {
+              }
+          }
+          EOF
 
           cat << 'EOF' > app/src/main/java/com/example/appexpiration/PinUninstallActivity.kt
-package com.example.appexpiration
+          package com.example.appexpiration
 
-import android.app.Activity
-import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
-import android.content.Context
-import android.content.Intent
-import android.graphics.Color
-import android.net.Uri
-import android.os.Bundle
-import android.text.InputFilter
-import android.text.InputType
-import android.view.Gravity
-import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.TextView
-import android.widget.Toast
+          import android.app.Activity
+          import android.app.admin.DevicePolicyManager
+          import android.content.ComponentName
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Color
+          import android.net.Uri
+          import android.os.Bundle
+          import android.text.InputFilter
+          import android.text.InputType
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
 
-class PinUninstallActivity : Activity() {
+          class PinUninstallActivity : Activity() {
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
 
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(64, 64, 64, 64)
-            setBackgroundColor(Color.parseColor("#121212"))
-        }
+                  val layout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      setPadding(64, 64, 64, 64)
+                      setBackgroundColor(Color.parseColor("#121212"))
+                  }
 
-        val title = TextView(this).apply {
-            text = "Protection AppGuard"
-            textSize = 22f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-        }
+                  val title = TextView(this).apply {
+                      text = "Protection AppGuard"
+                      textSize = 22f
+                      setTextColor(Color.WHITE)
+                      gravity = Gravity.CENTER
+                  }
 
-        val subtitle = TextView(this).apply {
-            text = "Entrez le code d'accès pour désinstaller AppGuard"
-            textSize = 15f
-            setTextColor(Color.LTGRAY)
-            gravity = Gravity.CENTER
-            setPadding(0, 16, 0, 32)
-        }
+                  val subtitle = TextView(this).apply {
+                      text = "Entrez le code d'accès pour désinstaller AppGuard"
+                      textSize = 15f
+                      setTextColor(Color.LTGRAY)
+                      gravity = Gravity.CENTER
+                      setPadding(0, 16, 0, 32)
+                  }
 
-        val pinInput = EditText(this).apply {
-            hint = "Code à 4 chiffres"
-            setHintTextColor(Color.GRAY)
-            setTextColor(Color.WHITE)
-            textSize = 20f
-            gravity = Gravity.CENTER
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            filters = arrayOf(InputFilter.LengthFilter(4))
-        }
+                  val pinInput = EditText(this).apply {
+                      hint = "Code à 4 chiffres"
+                      setHintTextColor(Color.GRAY)
+                      setTextColor(Color.WHITE)
+                      textSize = 20f
+                      gravity = Gravity.CENTER
+                      inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                      filters = arrayOf(InputFilter.LengthFilter(4))
+                  }
 
-        val confirmBtn = Button(this).apply {
-            text = "Valider et désinstaller"
-            setOnClickListener {
-                val entered = pinInput.text.toString().trim()
-                if (entered == UninstallAuthState.UNINSTALL_PIN) {
-                    authorizeAndUninstall()
-                } else {
-                    pinInput.text.clear()
-                    Toast.makeText(
-                        this@PinUninstallActivity,
-                        "Code incorrect",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-        }
+                  val confirmBtn = Button(this).apply {
+                      text = "Valider et désinstaller"
+                      setOnClickListener {
+                          val entered = pinInput.text.toString().trim()
+                          if (entered == UninstallAuthState.UNINSTALL_PIN) {
+                              authorizeAndUninstall()
+                          } else {
+                              pinInput.text.clear()
+                              Toast.makeText(
+                                  this@PinUninstallActivity,
+                                  "Code incorrect",
+                                  Toast.LENGTH_SHORT
+                              ).show()
+                          }
+                      }
+                  }
 
-        val cancelBtn = Button(this).apply {
-            text = "Annuler"
-            setOnClickListener { finish() }
-        }
+                  val cancelBtn = Button(this).apply {
+                      text = "Annuler"
+                      setOnClickListener { finish() }
+                  }
 
-        layout.addView(title)
-        layout.addView(subtitle)
-        layout.addView(pinInput)
-        layout.addView(confirmBtn)
-        layout.addView(cancelBtn)
+                  layout.addView(title)
+                  layout.addView(subtitle)
+                  layout.addView(pinInput)
+                  layout.addView(confirmBtn)
+                  layout.addView(cancelBtn)
 
-        setContentView(layout)
-    }
+                  setContentView(layout)
+              }
 
-    private fun authorizeAndUninstall() {
-        UninstallAuthState.unlockForUninstall()
+              private fun authorizeAndUninstall() {
+                  UninstallAuthState.unlockForUninstall()
 
-        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val adminComponent = ComponentName(this, AppGuardAdminReceiver::class.java)
-        if (dpm.isAdminActive(adminComponent)) {
-            dpm.removeActiveAdmin(adminComponent)
-        }
+                  val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+                  val adminComponent = ComponentName(this, AppGuardAdminReceiver::class.java)
+                  if (dpm.isAdminActive(adminComponent)) {
+                      dpm.removeActiveAdmin(adminComponent)
+                  }
 
-        val uninstallIntent = Intent(Intent.ACTION_DELETE).apply {
-            data = Uri.parse("package:$packageName")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        startActivity(uninstallIntent)
-        finish()
-    }
-}
-EOF
+                  val uninstallIntent = Intent(Intent.ACTION_DELETE).apply {
+                      data = Uri.parse("package:$packageName")
+                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  }
+                  startActivity(uninstallIntent)
+                  finish()
+              }
+          }
+          EOF
 
           cat << 'EOF' > app/src/main/java/com/example/appexpiration/BootReceiver.kt
-package com.example.appexpiration
+          package com.example.appexpiration
 
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
 
-class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent?) {
-        val prefs = context.getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-        val targetPkg = prefs.getString("target_package", "") ?: ""
-        val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
-        if (targetPkg.isNotBlank() && expiryStr.isNotBlank()) {
-            try {
-                context.startForegroundService(Intent(context, BlockMonitorService::class.java))
-            } catch (_: Exception) {
-            }
-        }
-    }
-}
-EOF
+          class BootReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent?) {
+                  val prefs = context.getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                  val targetPkg = prefs.getString("target_package", "") ?: ""
+                  val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
+                  if (targetPkg.isNotBlank() && expiryStr.isNotBlank()) {
+                      try {
+                          context.startForegroundService(Intent(context, BlockMonitorService::class.java))
+                      } catch (_: Exception) {
+                      }
+                  }
+              }
+          }
+          EOF
 
           cat << 'EOF' > app/src/main/java/com/example/appexpiration/AppGuardBlockVpnService.kt
-package com.example.appexpiration
+          package com.example.appexpiration
 
-import android.content.Context
-import android.content.Intent
-import android.net.VpnService
-import android.os.ParcelFileDescriptor
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
+          import android.content.Context
+          import android.content.Intent
+          import android.net.VpnService
+          import android.os.ParcelFileDescriptor
+          import java.time.LocalDateTime
+          import java.time.format.DateTimeFormatter
 
-class AppGuardBlockVpnService : VpnService() {
+          class AppGuardBlockVpnService : VpnService() {
 
-    private val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
-    private var vpnInterface: ParcelFileDescriptor? = null
+              private val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+              private var vpnInterface: ParcelFileDescriptor? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "STOP_VPN") {
-            closeVpn()
-            stopSelf()
-            return START_NOT_STICKY
-        }
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == "STOP_VPN") {
+                      closeVpn()
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
 
-        val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-        val vpnEnabled = prefs.getBoolean("vpn_block_enabled", false)
-        val targetPkg = prefs.getString("target_package", "") ?: ""
-        val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
+                  val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                  val vpnEnabled = prefs.getBoolean("vpn_block_enabled", false)
+                  val targetPkg = prefs.getString("target_package", "") ?: ""
+                  val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
 
-        val isExpired = try {
-            val limit = LocalDateTime.parse(expiryStr, formatter)
-            !LocalDateTime.now().isBefore(limit)
-        } catch (_: Exception) {
-            false
-        }
+                  val isExpired = try {
+                      val limit = LocalDateTime.parse(expiryStr, formatter)
+                      !LocalDateTime.now().isBefore(limit)
+                  } catch (_: Exception) {
+                      false
+                  }
 
-        if (!vpnEnabled || !isExpired || targetPkg.isBlank() || targetPkg == packageName) {
-            closeVpn()
-            stopSelf()
-            return START_NOT_STICKY
-        }
+                  if (!vpnEnabled || !isExpired || targetPkg.isBlank() || targetPkg == packageName) {
+                      closeVpn()
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
 
-        setupDisallowedVpn(targetPkg)
-        return START_STICKY
-    }
+                  setupDisallowedVpn(targetPkg)
+                  return START_STICKY
+              }
 
-    private fun setupDisallowedVpn(targetPkg: String) {
-        if (vpnInterface != null) return
-        try {
-            val builder = Builder()
-                .setSession("AppGuardNetworkGuard")
-                .addAddress("10.255.254.1", 32)
-                .addRoute("0.0.0.0", 0)
-                .setMtu(1400)
-            try {
-                builder.addDisallowedApplication(targetPkg)
-            } catch (_: Exception) {
-            }
-            vpnInterface = builder.establish()
-        } catch (_: Exception) {
-            closeVpn()
-        }
-    }
+              private fun setupDisallowedVpn(targetPkg: String) {
+                  if (vpnInterface != null) return
+                  try {
+                      val builder = Builder()
+                          .setSession("AppGuardNetworkGuard")
+                          .addAddress("10.255.254.1", 32)
+                          .addRoute("0.0.0.0", 0)
+                          .setMtu(1400)
+                      try {
+                          builder.addDisallowedApplication(targetPkg)
+                      } catch (_: Exception) {
+                      }
+                      vpnInterface = builder.establish()
+                  } catch (_: Exception) {
+                      closeVpn()
+                  }
+              }
 
-    private fun closeVpn() {
-        try {
-            vpnInterface?.close()
-        } catch (_: Exception) {
-        }
-        vpnInterface = null
-    }
+              private fun closeVpn() {
+                  try {
+                      vpnInterface?.close()
+                  } catch (_: Exception) {
+                  }
+                  vpnInterface = null
+              }
 
-    override fun onDestroy() {
-        closeVpn()
-        super.onDestroy()
-    }
-}
-EOF
+              override fun onDestroy() {
+                  closeVpn()
+                  super.onDestroy()
+              }
+          }
+          EOF
 
           cat << 'EOF' > app/src/main/java/com/example/appexpiration/BlockMonitorService.kt
-package com.example.appexpiration
+          package com.example.appexpiration
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.Service
-import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
-import android.content.Context
-import android.content.Intent
-import android.graphics.Color
-import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
-import android.os.Build
-import android.os.Handler
-import android.os.IBinder
-import android.os.Looper
-import android.os.SystemClock
-import android.provider.Settings
-import android.view.Gravity
-import android.view.View
-import android.view.WindowManager
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
-import androidx.core.app.NotificationCompat
-import java.net.HttpURLConnection
-import java.net.URL
-import java.time.Duration
-import java.time.Instant
-import java.time.LocalDateTime
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.concurrent.Executors
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.app.usage.UsageEvents
+          import android.app.usage.UsageStatsManager
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Build
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.view.View
+          import android.view.WindowManager
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import androidx.core.app.NotificationCompat
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.time.Duration
+          import java.time.Instant
+          import java.time.LocalDateTime
+          import java.time.ZoneId
+          import java.time.format.DateTimeFormatter
+          import java.util.concurrent.Executors
 
-class BlockMonitorService : Service() {
+          class BlockMonitorService : Service() {
 
-    private val handler = Handler(Looper.getMainLooper())
-    private val executor = Executors.newSingleThreadExecutor()
-    private val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
-    private val channelId = "appguard_monitor_channel"
+              private val handler = Handler(Looper.getMainLooper())
+              private val executor = Executors.newSingleThreadExecutor()
+              private val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+              private val channelId = "appguard_monitor_channel"
 
-    private var windowManager: WindowManager? = null
-    private var overlayView: View? = null
-    private var isOverlayBlockingMode: Boolean = false
-    private var countdownBadgeView: View? = null
-    private var countdownTextView: TextView? = null
+              private var windowManager: WindowManager? = null
+              private var overlayView: View? = null
+              private var isOverlayBlockingMode: Boolean = false
+              private var countdownBadgeView: View? = null
+              private var countdownTextView: TextView? = null
 
-    @Volatile private var cachedServerBaseTime: LocalDateTime? = null
-    @Volatile private var cachedServerElapsedMs: Long = 0L
-    @Volatile private var lastServerCheckMs: Long = 0L
-    @Volatile private var isFetchingServerTime: Boolean = false
+              @Volatile private var cachedServerBaseTime: LocalDateTime? = null
+              @Volatile private var cachedServerElapsedMs: Long = 0L
+              @Volatile private var lastServerCheckMs: Long = 0L
+              @Volatile private var isFetchingServerTime: Boolean = false
 
-    private val pollRunnable = object : Runnable {
-        override fun run() {
-            try {
-                checkForegroundApp()
-            } catch (_: Exception) {
-            }
-            handler.postDelayed(this, 400L)
-        }
-    }
+              private val pollRunnable = object : Runnable {
+                  override fun run() {
+                      try {
+                          checkForegroundApp()
+                      } catch (_: Exception) {
+                      }
+                      handler.postDelayed(this, 400L)
+                  }
+              }
 
-    override fun onCreate() {
-        super.onCreate()
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        createNotificationChannel()
-        startForeground(101, buildNotification())
-        refreshServerTimeAsync()
-        handler.post(pollRunnable)
-    }
+              override fun onCreate() {
+                  super.onCreate()
+                  windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  createNotificationChannel()
+                  startForeground(101, buildNotification())
+                  refreshServerTimeAsync()
+                  handler.post(pollRunnable)
+              }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        refreshServerTimeAsync()
-        return START_STICKY
-    }
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  refreshServerTimeAsync()
+                  return START_STICKY
+              }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+              override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun createNotificationChannel() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val channel = NotificationChannel(
-            channelId,
-            "Surveillance AppGuard",
-            NotificationManager.IMPORTANCE_LOW
-        )
-        nm.createNotificationChannel(channel)
-    }
+              private fun createNotificationChannel() {
+                  val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                  val channel = NotificationChannel(
+                      channelId,
+                      "Surveillance AppGuard",
+                      NotificationManager.IMPORTANCE_LOW
+                  )
+                  nm.createNotificationChannel(channel)
+              }
 
-    private fun buildNotification(): Notification {
-        return NotificationCompat.Builder(this, channelId)
-            .setContentTitle("AppGuard actif")
-            .setContentText("Surveillance et protection de l'application cible actives")
-            .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
-            .setOngoing(true)
-            .build()
-    }
+              private fun buildNotification(): Notification {
+                  return NotificationCompat.Builder(this, channelId)
+                      .setContentTitle("AppGuard actif")
+                      .setContentText("Surveillance et protection de l'application cible actives")
+                      .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                      .setOngoing(true)
+                      .build()
+              }
 
-    private fun refreshServerTimeAsync() {
-        val nowElapsed = SystemClock.elapsedRealtime()
-        if (isFetchingServerTime || (lastServerCheckMs != 0L && nowElapsed - lastServerCheckMs < 30_000L)) {
-            return
-        }
-        isFetchingServerTime = true
-        lastServerCheckMs = nowElapsed
-        executor.execute {
-            try {
-                val fetchedAtElapsed = SystemClock.elapsedRealtime()
-                val serverTime = fetchServerLocalDateTime(ZoneId.systemDefault())
-                if (serverTime != null) {
-                    cachedServerBaseTime = serverTime
-                    cachedServerElapsedMs = fetchedAtElapsed
-                }
-            } catch (_: Exception) {
-            } finally {
-                isFetchingServerTime = false
-            }
-        }
-    }
+              private fun refreshServerTimeAsync() {
+                  val nowElapsed = SystemClock.elapsedRealtime()
+                  if (isFetchingServerTime || (lastServerCheckMs != 0L && nowElapsed - lastServerCheckMs < 30_000L)) {
+                      return
+                  }
+                  isFetchingServerTime = true
+                  lastServerCheckMs = nowElapsed
+                  executor.execute {
+                      try {
+                          val fetchedAtElapsed = SystemClock.elapsedRealtime()
+                          val serverTime = fetchServerLocalDateTime(ZoneId.systemDefault())
+                          if (serverTime != null) {
+                              cachedServerBaseTime = serverTime
+                              cachedServerElapsedMs = fetchedAtElapsed
+                          }
+                      } catch (_: Exception) {
+                      } finally {
+                          isFetchingServerTime = false
+                      }
+                  }
+              }
 
-    private fun getEffectiveNow(): LocalDateTime {
-        val base = cachedServerBaseTime ?: return LocalDateTime.now()
-        val elapsedSec = ((SystemClock.elapsedRealtime() - cachedServerElapsedMs) / 1000L).coerceAtLeast(0L)
-        return base.plusSeconds(elapsedSec)
-    }
+              private fun getEffectiveNow(): LocalDateTime {
+                  val base = cachedServerBaseTime ?: return LocalDateTime.now()
+                  val elapsedSec = ((SystemClock.elapsedRealtime() - cachedServerElapsedMs) / 1000L).coerceAtLeast(0L)
+                  return base.plusSeconds(elapsedSec)
+              }
 
-    private fun formatRemaining(remaining: Duration): String {
-        val totalSec = remaining.seconds.coerceAtLeast(0L)
-        val days = totalSec / 86_400L
-        val hours = (totalSec % 86_400L) / 3_600L
-        val minutes = (totalSec % 3_600L) / 60L
-        val seconds = totalSec % 60L
-        return if (days > 0L) {
-            String.format("%dj %02dh %02dm %02ds", days, hours, minutes, seconds)
-        } else {
-            String.format("%02dh %02dm %02ds", hours, minutes, seconds)
-        }
-    }
+              private fun formatRemaining(remaining: Duration): String {
+                  val totalSec = remaining.seconds.coerceAtLeast(0L)
+                  val days = totalSec / 86_400L
+                  val hours = (totalSec % 86_400L) / 3_600L
+                  val minutes = (totalSec % 3_600L) / 60L
+                  val seconds = totalSec % 60L
+                  return if (days > 0L) {
+                      String.format("%dj %02dh %02dm %02ds", days, hours, minutes, seconds)
+                  } else {
+                      String.format("%02dh %02dm %02ds", hours, minutes, seconds)
+                  }
+              }
 
-    private fun syncVpnStateIfNeeded(prefs: android.content.SharedPreferences, isExpired: Boolean) {
-        val vpnEnabled = prefs.getBoolean("vpn_block_enabled", false)
-        if (!vpnEnabled) return
-        try {
-            val intent = Intent(this, AppGuardBlockVpnService::class.java).apply {
-                if (!isExpired) action = "STOP_VPN"
-            }
-            startService(intent)
-        } catch (_: Exception) {
-        }
-    }
+              private fun syncVpnStateIfNeeded(prefs: android.content.SharedPreferences, isExpired: Boolean) {
+                  val vpnEnabled = prefs.getBoolean("vpn_block_enabled", false)
+                  if (!vpnEnabled) return
+                  try {
+                      val intent = Intent(this, AppGuardBlockVpnService::class.java).apply {
+                          if (!isExpired) action = "STOP_VPN"
+                      }
+                      startService(intent)
+                  } catch (_: Exception) {
+                  }
+              }
 
-    private fun checkForegroundApp() {
-        val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-        val targetPkg = prefs.getString("target_package", "") ?: ""
-        val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
-        val targetLabel = prefs.getString("target_label", targetPkg) ?: targetPkg
-        val cloneName = prefs.getString("clone_name", "Copie") ?: "Copie"
+              private fun checkForegroundApp() {
+                  val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                  val targetPkg = prefs.getString("target_package", "") ?: ""
+                  val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
+                  val targetLabel = prefs.getString("target_label", targetPkg) ?: targetPkg
+                  val cloneName = prefs.getString("clone_name", "Copie") ?: "Copie"
 
-        if (targetPkg.isBlank() || expiryStr.isBlank() || targetPkg == packageName) {
-            removeOverlay()
-            removeCountdownBadge()
-            return
-        }
+                  if (targetPkg.isBlank() || expiryStr.isBlank() || targetPkg == packageName) {
+                      removeOverlay()
+                      removeCountdownBadge()
+                      return
+                  }
 
-        refreshServerTimeAsync()
-        val effectiveNow = getEffectiveNow()
-        val limit = try {
-            LocalDateTime.parse(expiryStr, formatter)
-        } catch (_: Exception) {
-            return
-        }
-        val isExpired = !effectiveNow.isBefore(limit)
-        syncVpnStateIfNeeded(prefs, isExpired)
+                  refreshServerTimeAsync()
+                  val effectiveNow = getEffectiveNow()
+                  val limit = try {
+                      LocalDateTime.parse(expiryStr, formatter)
+                  } catch (_: Exception) {
+                      return
+                  }
+                  val isExpired = !effectiveNow.isBefore(limit)
+                  syncVpnStateIfNeeded(prefs, isExpired)
 
-        val foregroundPkg = getCurrentForegroundPackage() ?: return
-        if (foregroundPkg == packageName) {
-            removeOverlay()
-            removeCountdownBadge()
-            return
-        }
+                  val foregroundPkg = getCurrentForegroundPackage() ?: return
+                  if (foregroundPkg == packageName) {
+                      removeOverlay()
+                      removeCountdownBadge()
+                      return
+                  }
 
-        if (foregroundPkg == targetPkg) {
-            if (isExpired) {
-                removeCountdownBadge()
-                showBlockOverlay(
-                    title = "\"$targetLabel\" bloqué",
-                    details = "Limite expirée le ${limit.format(formatter)} ($cloneName)."
-                )
-            } else {
-                removeOverlay()
-                val remaining = Duration.between(effectiveNow, limit)
-                showOrUpdateCountdownBadge(
-                    label = "$targetLabel · Reste : ${formatRemaining(remaining)}"
-                )
-            }
-        } else {
-            removeOverlay()
-            removeCountdownBadge()
-        }
-    }
+                  if (foregroundPkg == targetPkg) {
+                      if (isExpired) {
+                          removeCountdownBadge()
+                          showBlockOverlay(
+                              title = "\"$targetLabel\" bloqué",
+                              details = "Limite expirée le ${limit.format(formatter)} ($cloneName)."
+                          )
+                      } else {
+                          removeOverlay()
+                          val remaining = Duration.between(effectiveNow, limit)
+                          showOrUpdateCountdownBadge(
+                              label = "$targetLabel · Reste : ${formatRemaining(remaining)}"
+                          )
+                      }
+                  } else {
+                      removeOverlay()
+                      removeCountdownBadge()
+                  }
+              }
 
-    private fun getCurrentForegroundPackage(): String? {
-        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
-        val endTime = System.currentTimeMillis()
-        val startTime = endTime - 300_000L
-        val events = usm.queryEvents(startTime, endTime) ?: return null
-        val event = UsageEvents.Event()
-        var lastPkg: String? = null
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                lastPkg = event.packageName
-            }
-        }
-        return lastPkg
-    }
+              private fun getCurrentForegroundPackage(): String? {
+                  val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
+                  val endTime = System.currentTimeMillis()
+                  val startTime = endTime - 300_000L
+                  val events = usm.queryEvents(startTime, endTime) ?: return null
+                  val event = UsageEvents.Event()
+                  var lastPkg: String? = null
+                  while (events.hasNextEvent()) {
+                      events.getNextEvent(event)
+                      if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                          lastPkg = event.packageName
+                      }
+                  }
+                  return lastPkg
+              }
 
-    private fun showOrUpdateCountdownBadge(label: String) {
-        if (!Settings.canDrawOverlays(this)) return
+              private fun showOrUpdateCountdownBadge(label: String) {
+                  if (!Settings.canDrawOverlays(this)) return
 
-        if (countdownBadgeView != null && countdownTextView != null) {
-            countdownTextView?.text = label
-            return
-        }
+                  if (countdownBadgeView != null && countdownTextView != null) {
+                      countdownTextView?.text = label
+                      return
+                  }
 
-        val bg = GradientDrawable().apply {
-            setColor(Color.parseColor("#E6111827"))
-            cornerRadius = 28f
-        }
+                  val bg = GradientDrawable().apply {
+                      setColor(Color.parseColor("#E6111827"))
+                      cornerRadius = 28f
+                  }
 
-        val tv = TextView(this).apply {
-            text = label
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            setPadding(28, 12, 28, 12)
-            background = bg
-        }
-        countdownTextView = tv
+                  val tv = TextView(this).apply {
+                      text = label
+                      setTextColor(Color.WHITE)
+                      textSize = 13f
+                      setPadding(28, 12, 28, 12)
+                      background = bg
+                  }
+                  countdownTextView = tv
 
-        val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
+                  val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                  } else {
+                      @Suppress("DEPRECATION")
+                      WindowManager.LayoutParams.TYPE_PHONE
+                  }
 
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            typeFlag,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = 72
-        }
+                  val params = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      typeFlag,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                      y = 72
+                  }
 
-        try {
-            windowManager?.addView(tv, params)
-            countdownBadgeView = tv
-        } catch (_: Exception) {
-            countdownBadgeView = null
-            countdownTextView = null
-        }
-    }
+                  try {
+                      windowManager?.addView(tv, params)
+                      countdownBadgeView = tv
+                  } catch (_: Exception) {
+                      countdownBadgeView = null
+                      countdownTextView = null
+                  }
+              }
 
-    private fun removeCountdownBadge() {
-        countdownBadgeView?.let { view ->
-            try {
-                windowManager?.removeView(view)
-            } catch (_: Exception) {
-            }
-        }
-        countdownBadgeView = null
-        countdownTextView = null
-    }
+              private fun removeCountdownBadge() {
+                  countdownBadgeView?.let { view ->
+                      try {
+                          windowManager?.removeView(view)
+                      } catch (_: Exception) {
+                      }
+                  }
+                  countdownBadgeView = null
+                  countdownTextView = null
+              }
 
-    private fun showBlockOverlay(title: String, details: String) {
-        if (overlayView != null && isOverlayBlockingMode) return
-        removeOverlay()
+              private fun showBlockOverlay(title: String, details: String) {
+                  if (overlayView != null && isOverlayBlockingMode) return
+                  removeOverlay()
 
-        if (!Settings.canDrawOverlays(this)) {
-            goHome()
-            return
-        }
+                  if (!Settings.canDrawOverlays(this)) {
+                      goHome()
+                      return
+                  }
 
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#FF111827"))
-            setPadding(48, 48, 48, 48)
-        }
+                  val layout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      setBackgroundColor(Color.parseColor("#FF111827"))
+                      setPadding(48, 48, 48, 48)
+                  }
 
-        val titleView = TextView(this).apply {
-            text = title
-            setTextColor(Color.WHITE)
-            textSize = 22f
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 16)
-        }
+                  val titleView = TextView(this).apply {
+                      text = title
+                      setTextColor(Color.WHITE)
+                      textSize = 22f
+                      gravity = Gravity.CENTER
+                      setPadding(0, 0, 0, 16)
+                  }
 
-        val msgView = TextView(this).apply {
-            text = details
-            setTextColor(Color.LTGRAY)
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 32)
-        }
+                  val msgView = TextView(this).apply {
+                      text = details
+                      setTextColor(Color.LTGRAY)
+                      textSize = 15f
+                      gravity = Gravity.CENTER
+                      setPadding(0, 0, 0, 32)
+                  }
 
-        val homeBtn = Button(this).apply {
-            text = "Retour à l'accueil"
-            setOnClickListener {
-                removeOverlay()
-                goHome()
-            }
-        }
+                  val homeBtn = Button(this).apply {
+                      text = "Retour à l'accueil"
+                      setOnClickListener {
+                          removeOverlay()
+                          goHome()
+                      }
+                  }
 
-        val openGuardBtn = Button(this).apply {
-            text = "Ouvrir AppGuard"
-            setOnClickListener {
-                removeOverlay()
-                val guardIntent = Intent(this@BlockMonitorService, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                }
-                startActivity(guardIntent)
-            }
-        }
+                  val openGuardBtn = Button(this).apply {
+                      text = "Ouvrir AppGuard"
+                      setOnClickListener {
+                          removeOverlay()
+                          val guardIntent = Intent(this@BlockMonitorService, MainActivity::class.java).apply {
+                              flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                          }
+                          startActivity(guardIntent)
+                      }
+                  }
 
-        layout.addView(titleView)
-        layout.addView(msgView)
-        layout.addView(homeBtn)
-        layout.addView(openGuardBtn)
+                  layout.addView(titleView)
+                  layout.addView(msgView)
+                  layout.addView(homeBtn)
+                  layout.addView(openGuardBtn)
 
-        val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            typeFlag,
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        )
-
-        try {
-            windowManager?.addView(layout, params)
-            overlayView = layout
-            isOverlayBlockingMode = true
-        } catch (_: Exception) {
-            goHome()
-        }
-    }
-
-    private fun goHome() {
-        try {
-            val homeIntent = Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_HOME)
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-            startActivity(homeIntent)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun removeOverlay() {
-        overlayView?.let { view ->
-            try {
-                windowManager?.removeView(view)
-            } catch (_: Exception) {
-            }
-        }
-        overlayView = null
-        isOverlayBlockingMode = false
-    }
-
-    private fun fetchServerLocalDateTime(zoneId: ZoneId): LocalDateTime? {
-        val urls = listOf("https://www.google.com", "https://cloudflare.com")
-        for (u in urls) {
-            try {
-                val conn = (URL(u).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "HEAD"
-                    connectTimeout = 3000
-                    readTimeout = 3000
-                }
-                conn.connect()
-                val dateHeader = conn.getHeaderField("Date")
-                conn.disconnect()
-                if (!dateHeader.isNullOrBlank()) {
-                    val instant = Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(dateHeader))
-                    return LocalDateTime.ofInstant(instant, zoneId)
-                }
-            } catch (_: Exception) {
-            }
-        }
-        return null
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        handler.removeCallbacks(pollRunnable)
-        removeOverlay()
-        removeCountdownBadge()
-        executor.shutdownNow()
-    }
-}
-EOF
-
-          cat << 'EOF' > app/src/
+                  val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
