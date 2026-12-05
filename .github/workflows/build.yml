@@ -10,7 +10,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-java@v5
         with:
@@ -18,14 +18,14 @@ jobs:
           java-version: '17'
 
       - name: Cache Gradle
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-v9-gradle-8.7-${{ hashFiles('**/*.gradle.kts', 'gradle.properties') }}
+          key: ${{ runner.os }}-v10-gradle-8.7-${{ hashFiles('**/*.gradle.kts', 'gradle.properties') }}
           restore-keys: |
-            ${{ runner.os }}-v9-gradle-8.7-${{ runner.os }}-v9-gradle-
+            ${{ runner.os }}-v10-gradle-8.7-${{ runner.os }}-v10-gradle-
 
       - name: Preparer Android SDK et Gradle
         run: |-
@@ -495,29 +495,3 @@ jobs:
 
                   val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
                   val vpnEnabled = prefs.getBoolean("vpn_block_enabled", false)
-                  val targetPkg = prefs.getString("target_package", "") ?: ""
-                  val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
-
-                  val isExpired = try {
-                      val limit = LocalDateTime.parse(expiryStr, formatter)
-                      !LocalDateTime.now().isBefore(limit)
-                  } catch (_: Exception) {
-                      false
-                  }
-
-                  if (!vpnEnabled || !isExpired || targetPkg.isBlank() || targetPkg == packageName) {
-                      closeVpn()
-                      stopSelf()
-                      return START_NOT_STICKY
-                  }
-
-                  setupDisallowedVpn(targetPkg)
-                  return START_STICKY
-              }
-
-              private fun setupDisallowedVpn(targetPkg: String) {
-                  if (vpnInterface != null) return
-                  try {
-                      val builder = Builder()
-                          .setSession("AppGuardNetworkGuard")
-                          .addAddress("10.255.254.1
