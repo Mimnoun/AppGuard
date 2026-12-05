@@ -27,10 +27,10 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-v12-gradle-8.7-${{ hashFiles('**/*.gradle.kts', 'gradle.properties') }}
+          key: ${{ runner.os }}-v13-gradle-8.7-${{ hashFiles('**/*.gradle.kts', 'gradle.properties') }}
           restore-keys: |
-            ${{ runner.os }}-v12-gradle-8.7-
-            ${{ runner.os }}-v12-gradle-
+            ${{ runner.os }}-v13-gradle-8.7-
+            ${{ runner.os }}-v13-gradle-
 
       - name: Installer Gradle 8.7 et SDK Android 34
         run: |
@@ -573,6 +573,7 @@ jobs:
           import android.app.usage.UsageStatsManager
           import android.content.Context
           import android.content.Intent
+          import android.content.pm.PackageManager
           import android.graphics.Color
           import android.graphics.PixelFormat
           import android.graphics.drawable.GradientDrawable
@@ -714,6 +715,22 @@ jobs:
                   }
               }
 
+              private fun getLauncherPackages(): Set<String> {
+                  val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                  val resolveInfos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                      packageManager.queryIntentActivities(homeIntent, PackageManager.ResolveInfoFlags.of(0L))
+                  } else {
+                      @Suppress("DEPRECATION")
+                      packageManager.queryIntentActivities(homeIntent, 0)
+                  }
+                  return resolveInfos.mapNotNull { it.activityInfo?.packageName }.toSet()
+              }
+
+              private fun isPlayfyTarget(targetPkg: String, targetLabel: String): Boolean {
+                  val combined = "${targetPkg.lowercase()} ${targetLabel.lowercase()}"
+                  return combined.contains("playfy")
+              }
+
               private fun checkForegroundApp() {
                   val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
                   val targetPkg = prefs.getString("target_package", "") ?: ""
@@ -744,23 +761,26 @@ jobs:
                       return
                   }
 
-                  if (foregroundPkg == targetPkg) {
-                      if (isExpired) {
-                          removeCountdownBadge()
-                          showBlockOverlay(
-                              title = "\"$targetLabel\" bloque",
-                              details = "Limite expiree le ${limit.format(formatter)} ($cloneName)."
-                          )
-                      } else {
-                          removeOverlay()
-                          val remaining = Duration.between(effectiveNow, limit)
-                          showOrUpdateCountdownBadge(
-                              label = "$targetLabel · Reste : ${formatRemaining(remaining)}"
-                          )
-                      }
-                  } else {
+                  val launcherPkgs = getLauncherPackages()
+                  val isHomeScreen = foregroundPkg in launcherPkgs
+
+                  if (isHomeScreen && !isExpired && isPlayfyTarget(targetPkg, targetLabel)) {
                       removeOverlay()
+                      val remaining = Duration.between(effectiveNow, limit)
+                      showOrUpdateCountdownBadge(
+                          label = "Playfy TV · ${formatRemaining(remaining)}"
+                      )
+                  } else {
                       removeCountdownBadge()
+                  }
+
+                  if (foregroundPkg == targetPkg && isExpired) {
+                      showBlockOverlay(
+                          title = "\"$targetLabel\" expire",
+                          details = "Limite atteinte le ${limit.format(formatter)} ($cloneName)."
+                      )
+                  } else if (foregroundPkg != targetPkg) {
+                      removeOverlay()
                   }
               }
 
@@ -789,15 +809,15 @@ jobs:
                   }
 
                   val bg = GradientDrawable().apply {
-                      setColor(Color.parseColor("#E6111827"))
-                      cornerRadius = 28f
+                      setColor(Color.parseColor("#CC111827"))
+                      cornerRadius = 20f
                   }
 
                   val tv = TextView(this).apply {
                       text = label
                       setTextColor(Color.WHITE)
-                      textSize = 13f
-                      setPadding(28, 12, 28, 12)
+                      textSize = 11f
+                      setPadding(18, 8, 18, 8)
                       background = bg
                   }
                   countdownTextView = tv
@@ -818,8 +838,9 @@ jobs:
                           WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                       PixelFormat.TRANSLUCENT
                   ).apply {
-                      gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                      y = 72
+                      gravity = Gravity.BOTTOM or Gravity.END
+                      x = 24
+                      y = 48
                   }
 
                   try {
@@ -882,21 +903,9 @@ jobs:
                       }
                   }
 
-                  val openGuardBtn = Button(this).apply {
-                      text = "Ouvrir AppGuard"
-                      setOnClickListener {
-                          removeOverlay()
-                          val guardIntent = Intent(this@BlockMonitorService, MainActivity::class.java).apply {
-                              flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                          }
-                          startActivity(guardIntent)
-                      }
-                  }
-
                   layout.addView(titleView)
                   layout.addView(msgView)
                   layout.addView(homeBtn)
-                  layout.addView(openGuardBtn)
 
                   val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -1600,7 +1609,7 @@ jobs:
                               if (openTargetIfValid) {
                                   showTargetBlockedDialog(
                                       "\"$targetLabel\" expiree et bloquee",
-                                      "L'application cible \"$targetLabel\" ($cloneName) est expiree depuis le ${limit.format(formatter)}. Son lancement est bloque ; AppGuard reste ouvert pour ajuster la limite."
+                                      "L'application cible \"$targetLabel\" ($cloneName) est expiree depuis le ${limit.format(formatter)}. Son lancement est bloque."
                                   )
                               }
                               return@runOnUiThread
@@ -1645,7 +1654,7 @@ jobs:
                       .setTitle(title)
                       .setMessage(message)
                       .setCancelable(true)
-                      .setPositiveButton("OK (Garder AppGuard ouvert)") { dialog, _ -> dialog.dismiss() }
+                      .setPositiveButton("OK") { dialog, _ -> dialog.dismiss() }
                       .show()
               }
 
