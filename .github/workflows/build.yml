@@ -23,10 +23,10 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-8.7-${{ hashFiles('**/*.gradle.kts', 'gradle.properties') }}
+          key: ${{ runner.os }}-v2-gradle-8.7-${{ hashFiles('**/*.gradle.kts', 'gradle.properties') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-8.7-
-            ${{ runner.os }}-gradle-
+            ${{ runner.os }}-v2-gradle-8.7-
+            ${{ runner.os }}-v2-gradle-
 
       - name: Preparer Android SDK et Gradle
         run: |
@@ -692,7 +692,7 @@ jobs:
                           if (!isExpired) action = "STOP_VPN"
                       }
                       startService(intent)
-                  } catch (_: Exception) {
+                  } catch (_: Exception)
                   }
               }
 
@@ -1642,10 +1642,7 @@ jobs:
 
       - name: Compiler l APK
         run: |
-          if ! gradle assembleDebug --stacktrace; then
-            echo "Nouvelle tentative avec --offline si le cache est disponible..."
-            gradle assembleDebug --offline --stacktrace
-          fi
+          gradle assembleDebug --stacktrace
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload de l APK
