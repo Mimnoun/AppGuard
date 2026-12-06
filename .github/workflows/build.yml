@@ -2638,6 +2638,15 @@ jobs:
           test -f control/build/outputs/apk/debug/control-debug.apk
           ls -lh app/build/outputs/apk/debug/app-debug.apk control/build/outputs/apk/debug/control-debug.apk
 
+      - name: Televerser les APK dans Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: appguard-suite-apks
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            control/build/outputs/apk/debug/control-debug.apk
+          if-no-files-found: error
+
       - name: Publier la Release avec les 2 APK
         env:
           GH_TOKEN: ${{ github.token }}
