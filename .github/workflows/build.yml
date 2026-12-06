@@ -9,7 +9,7 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  FIREBASE_URL: "https://VOTRE-PROJET-default-rtdb.firebaseio.com"
+  FIREBASE_URL: "https://appcontrol-1e701-default-rtdb.europe-west1.firebasedatabase.app"
 
 jobs:
   build:
@@ -1659,7 +1659,6 @@ jobs:
                       return true
                   }
 
-                  // Garde l'ecran principal masque tant que la chaine n'est pas complete
                   rootContentView?.visibility = View.INVISIBLE
 
                   if (lastLaunchedStep == nextMissing) {
@@ -1990,4 +1989,665 @@ jobs:
           }
 
           dependencies {
-              implementation("androidx.core:core-ktx:1
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("com.google.android.material:material:1.12.0")
+          }
+          EOF
+
+          cat << 'EOF' > control/src/main/res/values/strings.xml
+          <resources>
+              <string name="app_name">AppGuardControl</string>
+          </resources>
+          EOF
+
+          cat << 'EOF' > control/src/main/res/values/themes.xml
+          <resources>
+              <style name="Theme.AppGuardControl" parent="Theme.Material3.DayNight.NoActionBar">
+                  <item name="colorPrimary">#10B981</item>
+              </style>
+          </resources>
+          EOF
+
+          cat << 'EOF' > control/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+              <application
+                  android:allowBackup="true"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.AppGuardControl">
+
+                  <activity
+                      android:name=".ControlMainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << EOF > control/src/main/java/com/example/appguardcontrol/ControlConfig.kt
+          package com.example.appguardcontrol
+
+          object ControlConfig {
+              const val FIREBASE_BASE_URL = "${FIREBASE_URL}"
+              const val MASTER_PIN = "5972"
+          }
+          EOF
+
+          cat << 'EOF' > control/src/main/java/com/example/appguardcontrol/ControlMainActivity.kt
+          package com.example.appguardcontrol
+
+          import android.app.DatePickerDialog
+          import android.app.TimePickerDialog
+          import android.graphics.Color
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.text.InputType
+          import android.view.View
+          import android.widget.ArrayAdapter
+          import android.widget.Button
+          import android.widget.CheckBox
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.Spinner
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AlertDialog
+          import androidx.appcompat.app.AppCompatActivity
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.time.Duration
+          import java.time.Instant
+          import java.time.LocalDateTime
+          import java.time.ZoneId
+          import java.time.format.DateTimeFormatter
+          import java.util.concurrent.Executors
+
+          class ControlMainActivity : AppCompatActivity() {
+
+              data class RemoteAppItem(
+                  val label: String,
+                  val packageName: String
+              ) {
+                  override fun toString(): String = "$label ($packageName)"
+              }
+
+              data class RemoteDevice(
+                  val deviceId: String,
+                  val deviceName: String,
+                  val model: String,
+                  val targetPackage: String,
+                  val targetLabel: String,
+                  val cloneName: String,
+                  val expiryDatetime: String,
+                  val vpnEnabled: Boolean,
+                  val forceBlock: Boolean,
+                  val lastSeen: String,
+                  val installedApps: List<RemoteAppItem>
+              )
+
+              private val executor = Executors.newSingleThreadExecutor()
+              private val handler = Handler(Looper.getMainLooper())
+              private val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
+              private var devicesList: List<RemoteDevice> = emptyList()
+              private var selectedDevice: RemoteDevice? = null
+              private var chosenDateTime: LocalDateTime = LocalDateTime.now().plusHours(2)
+
+              @Volatile private var cachedServerBaseTime: LocalDateTime? = null
+              @Volatile private var cachedServerElapsedMs: Long = 0L
+
+              private val deviceCountdownViews = mutableMapOf<String, TextView>()
+
+              private var rootContentView: View? = null
+              private var lockDialog: AlertDialog? = null
+              private var isUnlocked: Boolean = false
+
+              private lateinit var statusHeader: TextView
+              private lateinit var devicesContainer: LinearLayout
+              private lateinit var selectedDeviceTitle: TextView
+              private lateinit var appSpinner: Spinner
+              private lateinit var manualPkgInput: EditText
+              private lateinit var cloneNameInput: EditText
+              private lateinit var dateTimeLabel: TextView
+              private lateinit var vpnCheck: CheckBox
+              private lateinit var forceBlockCheck: CheckBox
+
+              private val liveTickRunnable = object : Runnable {
+                  override fun run() {
+                      if (isUnlocked && devicesList.isNotEmpty()) {
+                          updateAllDeviceCountdowns()
+                      }
+                      handler.postDelayed(this, 1000L)
+                  }
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val titleBanner = TextView(this).apply {
+                      text = "AppGuardControl — Poste Maitre"
+                      textSize = 20f
+                      setTextColor(Color.parseColor("#10B981"))
+                      setPadding(0, 0, 0, 8)
+                  }
+
+                  statusHeader = TextView(this).apply {
+                      text = "Appuyez sur Actualiser pour charger les appareils connectes."
+                      textSize = 13f
+                      setPadding(0, 0, 0, 12)
+                  }
+
+                  val refreshBtn = Button(this).apply {
+                      text = "Actualiser la liste des appareils"
+                      setOnClickListener { loadDevicesFromServer() }
+                  }
+
+                  devicesContainer = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(0, 8, 0, 16)
+                  }
+
+                  selectedDeviceTitle = TextView(this).apply {
+                      text = "Aucun appareil selectionne"
+                      textSize = 16f
+                      setPadding(0, 12, 0, 8)
+                  }
+
+                  appSpinner = Spinner(this)
+
+                  manualPkgInput = EditText(this).apply {
+                      hint = "Ou saisir un package manuellement (ex: com.whatsapp)"
+                  }
+
+                  cloneNameInput = EditText(this).apply {
+                      hint = "Nom de la regle / copie (ex: Licence 30 jours)"
+                  }
+
+                  dateTimeLabel = TextView(this).apply {
+                      text = "Nouvelle date limite : ${chosenDateTime.format(formatter)}"
+                      textSize = 15f
+                      setPadding(0, 12, 0, 8)
+                  }
+
+                  val pickDateBtn = Button(this).apply {
+                      text = "Choisir la date limite"
+                      setOnClickListener {
+                          DatePickerDialog(
+                              this@ControlMainActivity,
+                              { _, y, m, d ->
+                                  chosenDateTime = chosenDateTime.withYear(y).withMonth(m + 1).withDayOfMonth(d)
+                                  dateTimeLabel.text = "Nouvelle date limite : ${chosenDateTime.format(formatter)}"
+                              },
+                              chosenDateTime.year,
+                              chosenDateTime.monthValue - 1,
+                              chosenDateTime.dayOfMonth
+                          ).show()
+                      }
+                  }
+
+                  val pickTimeBtn = Button(this).apply {
+                      text = "Choisir l'heure limite"
+                      setOnClickListener {
+                          TimePickerDialog(
+                              this@ControlMainActivity,
+                              { _, h, min ->
+                                  chosenDateTime = chosenDateTime.withHour(h).withMinute(min)
+                                  dateTimeLabel.text = "Nouvelle date limite : ${chosenDateTime.format(formatter)}"
+                              },
+                              chosenDateTime.hour,
+                              chosenDateTime.minute,
+                              true
+                          ).show()
+                      }
+                  }
+
+                  vpnCheck = CheckBox(this).apply {
+                      text = "Activer blocage reseau (VPN) apres expiration"
+                  }
+
+                  forceBlockCheck = CheckBox(this).apply {
+                      text = "Bloquer immediatement a distance (verrouillage force)"
+                  }
+
+                  val sendRuleBtn = Button(this).apply {
+                      text = "Envoyer la date limite a cet appareil"
+                      setOnClickListener { pushRuleToSelectedDevice(clearRule = false) }
+                  }
+
+                  val clearRuleBtn = Button(this).apply {
+                      text = "Lever toutes les restrictions sur cet appareil"
+                      setOnClickListener { pushRuleToSelectedDevice(clearRule = true) }
+                  }
+
+                  val mainLayout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(28, 36, 28, 36)
+                      addView(titleBanner)
+                      addView(statusHeader)
+                      addView(refreshBtn)
+                      addView(TextView(this@ControlMainActivity).apply {
+                          text = "Appareils AppGuard connectes :"
+                          textSize = 16f
+                          setPadding(0, 14, 0, 6)
+                      })
+                      addView(devicesContainer)
+                      addView(selectedDeviceTitle)
+                      addView(TextView(this@ControlMainActivity).apply {
+                          text = "Application a controler sur cet appareil :"
+                          textSize = 14f
+                          setPadding(0, 6, 0, 4)
+                      })
+                      addView(appSpinner)
+                      addView(manualPkgInput)
+                      addView(cloneNameInput)
+                      addView(dateTimeLabel)
+                      addView(pickDateBtn)
+                      addView(pickTimeBtn)
+                      addView(vpnCheck)
+                      addView(forceBlockCheck)
+                      addView(sendRuleBtn)
+                      addView(clearRuleBtn)
+                  }
+
+                  val scroll = ScrollView(this).apply {
+                      addView(mainLayout)
+                      visibility = View.INVISIBLE
+                  }
+                  rootContentView = scroll
+                  setContentView(scroll)
+
+                  handler.post(liveTickRunnable)
+                  showMasterPinDialog()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  if (!isUnlocked) {
+                      rootContentView?.visibility = View.INVISIBLE
+                      showMasterPinDialog()
+                  } else {
+                      updateAllDeviceCountdowns()
+                  }
+              }
+
+              override fun onStop() {
+                  super.onStop()
+                  isUnlocked = false
+                  rootContentView?.visibility = View.INVISIBLE
+                  lockDialog?.dismiss()
+                  lockDialog = null
+              }
+
+              private fun getEffectiveNow(): LocalDateTime {
+                  val base = cachedServerBaseTime ?: return LocalDateTime.now()
+                  val elapsedSec = ((SystemClock.elapsedRealtime() - cachedServerElapsedMs) / 1000L).coerceAtLeast(0L)
+                  return base.plusSeconds(elapsedSec)
+              }
+
+              private fun formatRemaining(remaining: Duration): String {
+                  val totalSec = remaining.seconds.coerceAtLeast(0L)
+                  val days = totalSec / 86_400L
+                  val hours = (totalSec % 86_400L) / 3_600L
+                  val minutes = (totalSec % 3_600L) / 60L
+                  val seconds = totalSec % 60L
+                  return if (days > 0L) {
+                      String.format("%dj %02dh %02dm %02ds", days, hours, minutes, seconds)
+                  } else {
+                      String.format("%02dh %02dm %02ds", hours, minutes, seconds)
+                  }
+              }
+
+              private fun formatDeviceCountdown(dev: RemoteDevice): String {
+                  if (dev.forceBlock) return "BLOQUE FORCE"
+                  if (dev.targetPackage.isBlank() || dev.expiryDatetime.isBlank()) return "SANS LIMITE"
+                  val limit = try {
+                      LocalDateTime.parse(dev.expiryDatetime, formatter)
+                  } catch (_: Exception) {
+                      return "DATE INVALIDE"
+                  }
+                  val now = getEffectiveNow()
+                  if (!now.isBefore(limit)) return "EXPIRE (00h 00m 00s)"
+                  return formatRemaining(Duration.between(now, limit))
+              }
+
+              private fun updateAllDeviceCountdowns() {
+                  for (dev in devicesList) {
+                      deviceCountdownViews[dev.deviceId]?.text = "Compte a rebours : ${formatDeviceCountdown(dev)}"
+                  }
+              }
+
+              private fun showMasterPinDialog() {
+                  if (isUnlocked || lockDialog?.isShowing == true || isFinishing) return
+
+                  val pinInput = EditText(this).apply {
+                      hint = "Code Maitre"
+                      inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                      maxLines = 1
+                  }
+
+                  val dialog = AlertDialog.Builder(this)
+                      .setTitle("AppGuardControl")
+                      .setMessage("Entrez le code maitre pour administrer les appareils.")
+                      .setView(pinInput)
+                      .setCancelable(false)
+                      .setPositiveButton("Entrer", null)
+                      .setNegativeButton("Quitter") { _, _ -> finish() }
+                      .create()
+
+                  dialog.setOnShowListener {
+                      dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                          if (pinInput.text?.toString()?.trim() == ControlConfig.MASTER_PIN) {
+                              isUnlocked = true
+                              rootContentView?.visibility = View.VISIBLE
+                              dialog.dismiss()
+                              lockDialog = null
+                              loadDevicesFromServer()
+                          } else {
+                              pinInput.error = "Code incorrect"
+                              pinInput.text?.clear()
+                          }
+                      }
+                  }
+
+                  lockDialog = dialog
+                  dialog.show()
+              }
+
+              private fun loadDevicesFromServer() {
+                  val baseUrl = ControlConfig.FIREBASE_BASE_URL.trimEnd('/')
+                  if (!baseUrl.startsWith("http") || baseUrl.contains("VOTRE-PROJET")) {
+                      statusHeader.text = "Erreur : configurez FIREBASE_URL dans le workflow avant compilation."
+                      return
+                  }
+
+                  statusHeader.text = "Chargement des appareils..."
+                  executor.execute {
+                      try {
+                          val fetchedAtElapsed = SystemClock.elapsedRealtime()
+                          val conn = (URL("$baseUrl/devices.json").openConnection() as HttpURLConnection).apply {
+                              requestMethod = "GET"
+                              connectTimeout = 6000
+                              readTimeout = 6000
+                          }
+                          val code = conn.responseCode
+                          val dateHeader = conn.getHeaderField("Date")
+                          if (!dateHeader.isNullOrBlank()) {
+                              try {
+                                  val instant = Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(dateHeader))
+                                  cachedServerBaseTime = LocalDateTime.ofInstant(instant, ZoneId.systemDefault())
+                                  cachedServerElapsedMs = fetchedAtElapsed
+                              } catch (_: Exception) {
+                              }
+                          }
+                          val body = if (code in 200..299) {
+                              conn.inputStream.bufferedReader().use { it.readText() }
+                          } else {
+                              ""
+                          }
+                          conn.disconnect()
+
+                          val parsed = mutableListOf<RemoteDevice>()
+                          if (body.isNotBlank() && body != "null") {
+                              val root = JSONObject(body)
+                              val keys = root.keys()
+                              while (keys.hasNext()) {
+                                  val id = keys.next()
+                                  val obj = root.optJSONObject(id) ?: continue
+                                  val appsJson = obj.optJSONArray("installed_apps")
+                                  val apps = mutableListOf<RemoteAppItem>()
+                                  if (appsJson != null) {
+                                      for (i in 0 until appsJson.length()) {
+                                          val a = appsJson.optJSONObject(i) ?: continue
+                                          apps.add(
+                                              RemoteAppItem(
+                                                  label = a.optString("label", ""),
+                                                  packageName = a.optString("packageName", "")
+                                              )
+                                          )
+                                      }
+                                  }
+                                  parsed.add(
+                                      RemoteDevice(
+                                          deviceId = id,
+                                          deviceName = obj.optString("device_name", id),
+                                          model = obj.optString("model", ""),
+                                          targetPackage = obj.optString("target_package", ""),
+                                          targetLabel = obj.optString("target_label", ""),
+                                          cloneName = obj.optString("clone_name", ""),
+                                          expiryDatetime = obj.optString("expiry_datetime", ""),
+                                          vpnEnabled = obj.optBoolean("vpn_block_enabled", false),
+                                          forceBlock = obj.optBoolean("force_block", false),
+                                          lastSeen = obj.optString("last_seen", "Inconnu"),
+                                          installedApps = apps
+                                      )
+                                  )
+                              }
+                          }
+
+                          runOnUiThread {
+                              devicesList = parsed
+                              statusHeader.text = "${parsed.size} appareil(s) trouve(s)."
+                              renderDevicesList()
+                          }
+                      } catch (e: Exception) {
+                          runOnUiThread {
+                              statusHeader.text = "Erreur reseau : ${e.message}"
+                          }
+                      }
+                  }
+              }
+
+              private fun renderDevicesList() {
+                  devicesContainer.removeAllViews()
+                  deviceCountdownViews.clear()
+
+                  if (devicesList.isEmpty()) {
+                      devicesContainer.addView(
+                          TextView(this).apply {
+                              text = "Aucun client AppGuard enregistre pour le moment."
+                              setPadding(12, 12, 12, 12)
+                          }
+                      )
+                      return
+                  }
+
+                  for (dev in devicesList) {
+                      val isSelected = selectedDevice?.deviceId == dev.deviceId
+                      val card = LinearLayout(this).apply {
+                          orientation = LinearLayout.VERTICAL
+                          setPadding(20, 18, 20, 18)
+                          setBackgroundColor(
+                              if (isSelected) Color.parseColor("#2E10B981") else Color.parseColor("#1A888888")
+                          )
+                      }
+
+                      val header = TextView(this).apply {
+                          text = "${dev.deviceName} [${dev.deviceId}]"
+                          textSize = 16f
+                      }
+
+                      val countdownTv = TextView(this).apply {
+                          text = "Compte a rebours : ${formatDeviceCountdown(dev)}"
+                          textSize = 14f
+                          setTextColor(Color.parseColor("#10B981"))
+                          setPadding(0, 4, 0, 4)
+                      }
+                      deviceCountdownViews[dev.deviceId] = countdownTv
+
+                      val info = TextView(this).apply {
+                          val cible = if (dev.targetPackage.isBlank()) "Aucune" else "${dev.targetLabel} (${dev.targetPackage})"
+                          val lim = if (dev.expiryDatetime.isBlank()) "Non definie" else dev.expiryDatetime
+                          text = "Cible : $cible\nLimite : $lim | Vu : ${dev.lastSeen}"
+                          textSize = 12f
+                      }
+
+                      card.addView(header)
+                      card.addView(countdownTv)
+                      card.addView(info)
+                      card.setOnClickListener { selectDevice(dev) }
+
+                      devicesContainer.addView(card)
+                      devicesContainer.addView(View(this).apply {
+                          layoutParams = LinearLayout.LayoutParams(
+                              LinearLayout.LayoutParams.MATCH_PARENT,
+                              12
+                          )
+                      })
+                  }
+              }
+
+              private fun selectDevice(dev: RemoteDevice) {
+                  selectedDevice = dev
+                  selectedDeviceTitle.text = "Configuration de : ${dev.deviceName} (${dev.deviceId})"
+                  cloneNameInput.setText(dev.cloneName)
+                  vpnCheck.isChecked = dev.vpnEnabled
+                  forceBlockCheck.isChecked = dev.forceBlock
+
+                  if (dev.expiryDatetime.isNotBlank()) {
+                      try {
+                          chosenDateTime = LocalDateTime.parse(dev.expiryDatetime, formatter)
+                          dateTimeLabel.text = "Nouvelle date limite : ${chosenDateTime.format(formatter)}"
+                      } catch (_: Exception) {
+                      }
+                  }
+
+                  val adapter = ArrayAdapter(
+                      this,
+                      android.R.layout.simple_spinner_dropdown_item,
+                      dev.installedApps
+                  )
+                  appSpinner.adapter = adapter
+                  val idx = dev.installedApps.indexOfFirst { it.packageName == dev.targetPackage }
+                  if (idx >= 0) {
+                      appSpinner.setSelection(idx)
+                      manualPkgInput.setText("")
+                  } else {
+                      manualPkgInput.setText(dev.targetPackage)
+                  }
+
+                  renderDevicesList()
+              }
+
+              private fun pushRuleToSelectedDevice(clearRule: Boolean) {
+                  val dev = selectedDevice
+                  if (dev == null) {
+                      Toast.makeText(this, "Selectionnez d'abord un appareil dans la liste.", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+
+                  val baseUrl = ControlConfig.FIREBASE_BASE_URL.trimEnd('/')
+                  val manualPkg = manualPkgInput.text.toString().trim()
+                  val chosenAppItem = appSpinner.selectedItem as? RemoteAppItem
+
+                  val finalPkg = if (manualPkg.isNotBlank()) manualPkg else (chosenAppItem?.packageName ?: "")
+                  val finalLabel = if (manualPkg.isNotBlank()) manualPkg else (chosenAppItem?.label ?: finalPkg)
+
+                  if (!clearRule && finalPkg.isBlank()) {
+                      Toast.makeText(this, "Choisissez ou saisissez une application cible.", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+
+                  val formattedLimit = chosenDateTime.format(formatter)
+                  val customCloneName = cloneNameInput.text.toString().trim().ifEmpty { "$finalLabel (Limite)" }
+
+                  val patchJson = JSONObject().apply {
+                      if (clearRule) {
+                          put("target_package", "")
+                          put("target_label", "")
+                          put("expiry_datetime", "")
+                          put("clone_name", "")
+                          put("vpn_block_enabled", false)
+                          put("force_block", false)
+                          put("clear_rule", true)
+                      } else {
+                          put("target_package", finalPkg)
+                          put("target_label", finalLabel)
+                          put("expiry_datetime", formattedLimit)
+                          put("clone_name", customCloneName)
+                          put("vpn_block_enabled", vpnCheck.isChecked)
+                          put("force_block", forceBlockCheck.isChecked)
+                          put("clear_rule", false)
+                      }
+                  }
+
+                  statusHeader.text = "Envoi de la commande vers ${dev.deviceName}..."
+                  executor.execute {
+                      try {
+                          val conn = (URL("$baseUrl/devices/${dev.deviceId}.json").openConnection() as HttpURLConnection).apply {
+                              requestMethod = "PATCH"
+                              setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                              doOutput = true
+                              connectTimeout = 6000
+                              readTimeout = 6000
+                          }
+                          conn.outputStream.use { os ->
+                              os.write(patchJson.toString().toByteArray(Charsets.UTF_8))
+                          }
+                          val code = conn.responseCode
+                          conn.disconnect()
+
+                          runOnUiThread {
+                              if (code in 200..299) {
+                                  Toast.makeText(
+                                      this,
+                                      if (clearRule) "Restrictions levees sur ${dev.deviceName}" else "Regle envoyee a ${dev.deviceName}",
+                                      Toast.LENGTH_LONG
+                                  ).show()
+                                  loadDevicesFromServer()
+                              } else {
+                                  statusHeader.text = "Echec HTTP ($code) lors de l'envoi."
+                              }
+                          }
+                      } catch (e: Exception) {
+                          runOnUiThread {
+                              statusHeader.text = "Erreur reseau : ${e.message}"
+                          }
+                      }
+                  }
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  handler.removeCallbacks(liveTickRunnable)
+                  lockDialog?.dismiss()
+                  lockDialog = null
+                  executor.shutdownNow()
+              }
+          }
+          EOF
+
+      - name: Compiler AppGuard et AppGuardControl
+        run: |
+          set -e
+          /opt/gradle/gradle-8.7/bin/gradle :app:assembleDebug :control:assembleDebug --no-daemon --console=plain
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          test -f control/build/outputs/apk/debug/control-debug.apk
+          ls -lh app/build/outputs/apk/debug/app-debug.apk control/build/outputs/apk/debug/control-debug.apk
+
+      - name: Publier la Release avec les 2 APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          TAG="build-${{ github.run_number }}"
+          APK1="app/build/outputs/apk/debug/app-debug.apk"
+          APK2="control/build/outputs/apk/debug/control-debug.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK1" "$APK2" --clobber
+          else
+            gh release create "$TAG" "$APK1" "$APK2" --title "AppGuard Suite (Run #${{ github.run_number }})" --notes "APK Client (AppGuard) et APK Maitre (AppGuardControl)"
+          fi
