@@ -630,6 +630,10 @@ jobs:
               private var countdownBadgeView: View? = null
               private var countdownTextView: TextView? = null
 
+              private var countdownShownForSession: Boolean = false
+              private var countdownVisibleUntilElapsedMs: Long = 0L
+              private var lastSeenForegroundPkg: String? = null
+
               @Volatile private var cachedServerBaseTime: LocalDateTime? = null
               @Volatile private var cachedServerElapsedMs: Long = 0L
               @Volatile private var lastServerCheckMs: Long = 0L
@@ -741,6 +745,7 @@ jobs:
                   val cloneName = prefs.getString("clone_name", "Copie") ?: "Copie"
 
                   if (targetPkg.isBlank() || expiryStr.isBlank() || targetPkg == packageName) {
+                      resetCountdownSession()
                       removeOverlay()
                       removeCountdownBadge()
                       return
@@ -757,6 +762,16 @@ jobs:
                   syncVpnStateIfNeeded(prefs, isExpired)
 
                   val foregroundPkg = getCurrentForegroundPackage() ?: return
+                  if (foregroundPkg != lastSeenForegroundPkg) {
+                      if (foregroundPkg == targetPkg) {
+                          countdownShownForSession = true
+                          countdownVisibleUntilElapsedMs = SystemClock.elapsedRealtime() + 5_000L
+                      } else {
+                          resetCountdownSession()
+                      }
+                      lastSeenForegroundPkg = foregroundPkg
+                  }
+
                   if (foregroundPkg == packageName) {
                       removeOverlay()
                       removeCountdownBadge()
@@ -765,6 +780,7 @@ jobs:
 
                   if (foregroundPkg == targetPkg) {
                       if (isExpired) {
+                          resetCountdownSession()
                           removeCountdownBadge()
                           showBlockOverlay(
                               title = "\"$targetLabel\" expire",
@@ -772,15 +788,25 @@ jobs:
                           )
                       } else {
                           removeOverlay()
-                          val remaining = Duration.between(effectiveNow, limit)
-                          showOrUpdateCountdownBadge(
-                              label = "♡ Favoris · ${formatRemaining(remaining)}"
-                          )
+                          val nowElapsed = SystemClock.elapsedRealtime()
+                          if (countdownShownForSession && nowElapsed <= countdownVisibleUntilElapsedMs) {
+                              val remaining = Duration.between(effectiveNow, limit)
+                              showOrUpdateCountdownBadge(
+                                  label = "♡ Favoris · ${formatRemaining(remaining)}"
+                              )
+                          } else {
+                              removeCountdownBadge()
+                          }
                       }
                   } else {
                       removeOverlay()
                       removeCountdownBadge()
                   }
+              }
+
+              private fun resetCountdownSession() {
+                  countdownShownForSession = false
+                  countdownVisibleUntilElapsedMs = 0L
               }
 
               private fun getCurrentForegroundPackage(): String? {
@@ -837,9 +863,9 @@ jobs:
                           WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                       PixelFormat.TRANSLUCENT
                   ).apply {
-                      gravity = Gravity.BOTTOM or Gravity.START
-                      x = 180
-                      y = 36
+                      gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                      x = 0
+                      y = 48
                   }
 
                   try {
