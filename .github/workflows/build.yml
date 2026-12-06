@@ -6,6 +6,9 @@ on:
       - main
   workflow_dispatch:
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -21,8 +24,15 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Installer Android SDK 34
-        uses: android-actions/setup-android@v3
+      - name: Preparer Android SDK 34 et Gradle 8.7
+        run: |
+          set -e
+          if [ -d "$ANDROID_HOME/cmdline-tools/latest/bin" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" >/dev/null
+          fi
+          wget -q https://services.gradle.org/distributions/gradle-8.7-bin.zip
+          unzip -q gradle-8.7-bin.zip -d /opt/gradle
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -644,171 +654,4 @@ jobs:
                   handler.post(pollRunnable)
               }
 
-              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                  refreshServerTimeAsync()
-                  return START_STICKY
-              }
-
-              override fun onBind(intent: Intent?): IBinder? = null
-
-              private fun createNotificationChannel() {
-                  val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-                  val channel = NotificationChannel(
-                      channelId,
-                      "Surveillance AppGuard",
-                      NotificationManager.IMPORTANCE_LOW
-                  )
-                  nm.createNotificationChannel(channel)
-              }
-
-              private fun buildNotification(): Notification {
-                  return NotificationCompat.Builder(this, channelId)
-                      .setContentTitle("AppGuard actif")
-                      .setContentText("Surveillance et protection de l'application cible actives")
-                      .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
-                      .setOngoing(true)
-                      .build()
-              }
-
-              private fun refreshServerTimeAsync() {
-                  val nowElapsed = SystemClock.elapsedRealtime()
-                  if (isFetchingServerTime || (lastServerCheckMs != 0L && nowElapsed - lastServerCheckMs < 30_000L)) {
-                      return
-                  }
-                  isFetchingServerTime = true
-                  lastServerCheckMs = nowElapsed
-                  executor.execute {
-                      try {
-                          val fetchedAtElapsed = SystemClock.elapsedRealtime()
-                          val serverTime = fetchServerLocalDateTime(ZoneId.systemDefault())
-                          if (serverTime != null) {
-                              cachedServerBaseTime = serverTime
-                              cachedServerElapsedMs = fetchedAtElapsed
-                          }
-                      } catch (_: Exception) {
-                      } finally {
-                          isFetchingServerTime = false
-                      }
-                  }
-              }
-
-              private fun getEffectiveNow(): LocalDateTime {
-                  val base = cachedServerBaseTime ?: return LocalDateTime.now()
-                  val elapsedSec = ((SystemClock.elapsedRealtime() - cachedServerElapsedMs) / 1000L).coerceAtLeast(0L)
-                  return base.plusSeconds(elapsedSec)
-              }
-
-              private fun formatRemaining(remaining: Duration): String {
-                  val totalSec = remaining.seconds.coerceAtLeast(0L)
-                  val days = totalSec / 86_400L
-                  val hours = (totalSec % 86_400L) / 3_600L
-                  val minutes = (totalSec % 3_600L) / 60L
-                  val seconds = totalSec % 60L
-                  return if (days > 0L) {
-                      String.format("%dj %02dh %02dm %02ds", days, hours, minutes, seconds)
-                  } else {
-                      String.format("%02dh %02dm %02ds", hours, minutes, seconds)
-                  }
-              }
-
-              private fun syncVpnStateIfNeeded(prefs: android.content.SharedPreferences, isExpired: Boolean) {
-                  val vpnEnabled = prefs.getBoolean("vpn_block_enabled", false)
-                  if (!vpnEnabled) return
-                  try {
-                      val intent = Intent(this, AppGuardBlockVpnService::class.java).apply {
-                          if (!isExpired) action = "STOP_VPN"
-                      }
-                      startService(intent)
-                  } catch (_: Exception) {
-                  }
-              }
-
-              private fun checkForegroundApp() {
-                  val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-                  val targetPkg = prefs.getString("target_package", "") ?: ""
-                  val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
-                  val targetLabel = prefs.getString("target_label", targetPkg) ?: targetPkg
-                  val cloneName = prefs.getString("clone_name", "Copie") ?: "Copie"
-
-                  if (targetPkg.isBlank() || expiryStr.isBlank() || targetPkg == packageName) {
-                      removeOverlay()
-                      removeCountdownBadge()
-                      return
-                  }
-
-                  refreshServerTimeAsync()
-                  val effectiveNow = getEffectiveNow()
-                  val limit = try {
-                      LocalDateTime.parse(expiryStr, formatter)
-                  } catch (_: Exception) {
-                      return
-                  }
-                  val isExpired = !effectiveNow.isBefore(limit)
-                  syncVpnStateIfNeeded(prefs, isExpired)
-
-                  val foregroundPkg = getCurrentForegroundPackage() ?: return
-                  if (foregroundPkg == packageName) {
-                      removeOverlay()
-                      removeCountdownBadge()
-                      return
-                  }
-
-                  if (foregroundPkg == targetPkg) {
-                      if (isExpired) {
-                          removeCountdownBadge()
-                          showBlockOverlay(
-                              title = "\"$targetLabel\" expire",
-                              details = "Limite atteinte le ${limit.format(formatter)} ($cloneName)."
-                          )
-                      } else {
-                          removeOverlay()
-                          val remaining = Duration.between(effectiveNow, limit)
-                          showOrUpdateCountdownBadge(
-                              label = "♡ Favoris · ${formatRemaining(remaining)}"
-                          )
-                      }
-                  } else {
-                      removeOverlay()
-                      removeCountdownBadge()
-                  }
-              }
-
-              private fun getCurrentForegroundPackage(): String? {
-                  val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
-                  val endTime = System.currentTimeMillis()
-                  val startTime = endTime - 300_000L
-                  val events = usm.queryEvents(startTime, endTime) ?: return null
-                  val event = UsageEvents.Event()
-                  var lastPkg: String? = null
-                  while (events.hasNextEvent()) {
-                      events.getNextEvent(event)
-                      if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                          lastPkg = event.packageName
-                      }
-                  }
-                  return lastPkg
-              }
-
-              private fun showOrUpdateCountdownBadge(label: String) {
-                  if (!Settings.canDrawOverlays(this)) return
-
-                  if (countdownBadgeView != null && countdownTextView != null) {
-                      countdownTextView?.text = label
-                      return
-                  }
-
-                  val bg = GradientDrawable().apply {
-                      setColor(Color.parseColor("#B3111827"))
-                      cornerRadius = 16f
-                  }
-
-                  val tv = TextView(this).apply {
-                      text = label
-                      setTextColor(Color.WHITE)
-                      textSize = 10f
-                      setPadding(14, 6, 14, 6)
-                      background = bg
-                  }
-                  countdownTextView = tv
-
-                  val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+              
