@@ -765,7 +765,7 @@ jobs:
                   if (foregroundPkg != lastSeenForegroundPkg) {
                       if (foregroundPkg == targetPkg) {
                           countdownShownForSession = true
-                          countdownVisibleUntilElapsedMs = SystemClock.elapsedRealtime() + 5_000L
+                          countdownVisibleUntilElapsedMs = SystemClock.elapsedRealtime() + 8_000L
                       } else {
                           resetCountdownSession()
                       }
@@ -792,7 +792,7 @@ jobs:
                           if (countdownShownForSession && nowElapsed <= countdownVisibleUntilElapsedMs) {
                               val remaining = Duration.between(effectiveNow, limit)
                               showOrUpdateCountdownBadge(
-                                  label = "♡ Favoris · ${formatRemaining(remaining)}"
+                                  label = formatRemaining(remaining)
                               )
                           } else {
                               removeCountdownBadge()
