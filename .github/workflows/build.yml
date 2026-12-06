@@ -1,4 +1,4 @@
-name: Creer Mon APK
+name: Creer AppGuard et AppGuardControl APK
 
 on:
   push:
@@ -8,6 +8,7 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  FIREBASE_URL: "https://VOTRE-PROJET-default-rtdb.firebaseio.com"
 
 jobs:
   build:
@@ -40,16 +41,19 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-appguard-gradle-8.7-${{ hashFiles('**/*.gradle.kts', 'gradle.properties') }}
+          key: ${{ runner.os }}-appguard-dual-gradle-8.7-${{ hashFiles('**/*.gradle.kts', 'gradle.properties') }}
           restore-keys: |
-            ${{ runner.os }}-appguard-gradle-8.7-
+            ${{ runner.os }}-appguard-dual-gradle-8.7-
 
-      - name: Generer les fichiers du projet
+      - name: Generer les projets AppGuard et AppGuardControl
         run: |
           set -e
           mkdir -p app/src/main/java/com/example/appexpiration
           mkdir -p app/src/main/res/values
           mkdir -p app/src/main/res/xml
+
+          mkdir -p control/src/main/java/com/example/appguardcontrol
+          mkdir -p control/src/main/res/values
 
           cat << 'EOF' > gradle.properties
           org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
@@ -73,8 +77,8 @@ jobs:
                   mavenCentral()
               }
           }
-          rootProject.name = "AppGuard"
-          include(":app")
+          rootProject.name = "AppGuardSuite"
+          include(":app", ":control")
           EOF
 
           cat << 'EOF' > build.gradle.kts
@@ -84,6 +88,9 @@ jobs:
           }
           EOF
 
+          # =====================================================================
+          # 1. MODULE CLIENT : AppGuard (:app)
+          # =====================================================================
           cat << 'EOF' > app/build.gradle.kts
           plugins {
               id("com.android.application")
@@ -98,8 +105,8 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 3
+                  versionName = "3.0"
               }
 
               compileOptions {
@@ -161,6 +168,7 @@ jobs:
               xmlns:tools="http://schemas.android.com/tools">
 
               <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
               <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
               <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -247,6 +255,171 @@ jobs:
                   </activity>
               </application>
           </manifest>
+          EOF
+
+          cat << EOF > app/src/main/java/com/example/appexpiration/RemoteConfig.kt
+          package com.example.appexpiration
+
+          object RemoteConfig {
+              const val FIREBASE_BASE_URL = "${FIREBASE_URL}"
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/appexpiration/RemoteSyncHelper.kt
+          package com.example.appexpiration
+
+          import android.content.Context
+          import android.content.pm.ApplicationInfo
+          import android.content.pm.PackageManager
+          import android.os.Build
+          import android.provider.Settings
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.time.Instant
+          import java.time.LocalDateTime
+          import java.time.ZoneId
+          import java.time.format.DateTimeFormatter
+          import java.util.Locale
+
+          object RemoteSyncHelper {
+
+              private val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
+              fun getOrCreateDeviceId(context: Context): String {
+                  val prefs = context.getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                  val existing = prefs.getString("device_id", "") ?: ""
+                  if (existing.isNotBlank()) return existing
+
+                  val androidId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "000000"
+                  val generated = "AG-" + androidId.takeLast(6).uppercase(Locale.US)
+                  prefs.edit().putString("device_id", generated).apply()
+                  return generated
+              }
+
+              fun syncWithServer(context: Context): LocalDateTime? {
+                  val baseUrl = RemoteConfig.FIREBASE_BASE_URL.trimEnd('/')
+                  if (!baseUrl.startsWith("http") || baseUrl.contains("VOTRE-PROJET")) return null
+
+                  val prefs = context.getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                  val deviceId = getOrCreateDeviceId(context)
+                  val deviceUrl = "$baseUrl/devices/$deviceId.json"
+
+                  var serverTime: LocalDateTime? = null
+
+                  try {
+                      val getConn = (URL(deviceUrl).openConnection() as HttpURLConnection).apply {
+                          requestMethod = "GET"
+                          connectTimeout = 5000
+                          readTimeout = 5000
+                      }
+                      val code = getConn.responseCode
+                      val dateHeader = getConn.getHeaderField("Date")
+                      if (!dateHeader.isNullOrBlank()) {
+                          val instant = Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(dateHeader))
+                          serverTime = LocalDateTime.ofInstant(instant, ZoneId.systemDefault())
+                      }
+                      val body = if (code in 200..299) {
+                          getConn.inputStream.bufferedReader().use { it.readText() }
+                      } else {
+                          ""
+                      }
+                      getConn.disconnect()
+
+                      if (body.isNotBlank() && body != "null") {
+                          val json = JSONObject(body)
+                          val remoteTargetPkg = json.optString("target_package", "")
+                          val remoteTargetLabel = json.optString("target_label", remoteTargetPkg)
+                          val remoteExpiry = json.optString("expiry_datetime", "")
+                          val remoteCloneName = json.optString("clone_name", "")
+                          val remoteVpn = json.optBoolean("vpn_block_enabled", prefs.getBoolean("vpn_block_enabled", false))
+                          val remoteForceBlock = json.optBoolean("force_block", false)
+                          val remoteClearRule = json.optBoolean("clear_rule", false)
+
+                          val editor = prefs.edit()
+                          if (remoteClearRule) {
+                              editor.remove("target_package")
+                                  .remove("target_label")
+                                  .remove("expiry_datetime")
+                                  .remove("clone_name")
+                                  .putBoolean("force_block", false)
+                          } else {
+                              if (remoteTargetPkg.isNotBlank()) {
+                                  editor.putString("target_package", remoteTargetPkg)
+                                  editor.putString("target_label", remoteTargetLabel.ifBlank { remoteTargetPkg })
+                              }
+                              if (remoteExpiry.isNotBlank()) {
+                                  editor.putString("expiry_datetime", remoteExpiry)
+                              }
+                              if (remoteCloneName.isNotBlank()) {
+                                  editor.putString("clone_name", remoteCloneName)
+                              }
+                              editor.putBoolean("vpn_block_enabled", remoteVpn)
+                              editor.putBoolean("force_block", remoteForceBlock)
+                          }
+                          editor.apply()
+                      }
+
+                      val statusPayload = JSONObject().apply {
+                          put("device_id", deviceId)
+                          put("device_name", prefs.getString("device_alias", "${Build.MANUFACTURER} ${Build.MODEL}"))
+                          put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
+                          put("target_package", prefs.getString("target_package", ""))
+                          put("target_label", prefs.getString("target_label", ""))
+                          put("clone_name", prefs.getString("clone_name", ""))
+                          put("expiry_datetime", prefs.getString("expiry_datetime", ""))
+                          put("vpn_block_enabled", prefs.getBoolean("vpn_block_enabled", false))
+                          put("force_block", prefs.getBoolean("force_block", false))
+                          put("clear_rule", false)
+                          put("last_seen", (serverTime ?: LocalDateTime.now()).format(formatter))
+                          put("installed_apps", collectInstalledAppsJson(context))
+                      }
+
+                      val patchConn = (URL(deviceUrl).openConnection() as HttpURLConnection).apply {
+                          requestMethod = "PUT"
+                          setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                          doOutput = true
+                          connectTimeout = 5000
+                          readTimeout = 5000
+                      }
+                      patchConn.outputStream.use { os ->
+                          os.write(statusPayload.toString().toByteArray(Charsets.UTF_8))
+                      }
+                      patchConn.responseCode
+                      patchConn.disconnect()
+                  } catch (_: Exception) {
+                  }
+
+                  return serverTime
+              }
+
+              private fun collectInstalledAppsJson(context: Context): JSONArray {
+                  val arr = JSONArray()
+                  try {
+                      val pm = context.packageManager
+                      val apps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                          pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+                      } else {
+                          @Suppress("DEPRECATION")
+                          pm.getInstalledApplications(0)
+                      }
+                      apps.filter { info: ApplicationInfo ->
+                          info.packageName != context.packageName && pm.getLaunchIntentForPackage(info.packageName) != null
+                      }.sortedBy {
+                          (pm.getApplicationLabel(it)?.toString() ?: it.packageName).lowercase(Locale.getDefault())
+                      }.forEach { info ->
+                          val obj = JSONObject().apply {
+                              put("label", pm.getApplicationLabel(info)?.toString() ?: info.packageName)
+                              put("packageName", info.packageName)
+                          }
+                          arr.put(obj)
+                      }
+                  } catch (_: Exception) {
+                  }
+                  return arr
+              }
+          }
           EOF
 
           cat << 'EOF' > app/src/main/java/com/example/appexpiration/UninstallAuthState.kt
@@ -491,14 +664,9 @@ jobs:
 
           class BootReceiver : BroadcastReceiver() {
               override fun onReceive(context: Context, intent: Intent?) {
-                  val prefs = context.getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-                  val targetPkg = prefs.getString("target_package", "") ?: ""
-                  val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
-                  if (targetPkg.isNotBlank() && expiryStr.isNotBlank()) {
-                      try {
-                          context.startForegroundService(Intent(context, BlockMonitorService::class.java))
-                      } catch (_: Exception) {
-                      }
+                  try {
+                      context.startForegroundService(Intent(context, BlockMonitorService::class.java))
+                  } catch (_: Exception) {
                   }
               }
           }
@@ -530,8 +698,9 @@ jobs:
                   val vpnEnabled = prefs.getBoolean("vpn_block_enabled", false)
                   val targetPkg = prefs.getString("target_package", "") ?: ""
                   val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
+                  val forceBlock = prefs.getBoolean("force_block", false)
 
-                  val isExpired = try {
+                  val isExpired = forceBlock || try {
                       val limit = LocalDateTime.parse(expiryStr, formatter)
                       !LocalDateTime.now().isBefore(limit)
                   } catch (_: Exception) {
@@ -636,8 +805,8 @@ jobs:
 
               @Volatile private var cachedServerBaseTime: LocalDateTime? = null
               @Volatile private var cachedServerElapsedMs: Long = 0L
-              @Volatile private var lastServerCheckMs: Long = 0L
-              @Volatile private var isFetchingServerTime: Boolean = false
+              @Volatile private var lastRemoteSyncMs: Long = 0L
+              @Volatile private var isSyncingRemote: Boolean = false
 
               private val pollRunnable = object : Runnable {
                   override fun run() {
@@ -654,12 +823,12 @@ jobs:
                   windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
                   createNotificationChannel()
                   startForeground(101, buildNotification())
-                  refreshServerTimeAsync()
+                  syncRemoteAsync(force = true)
                   handler.post(pollRunnable)
               }
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                  refreshServerTimeAsync()
+                  syncRemoteAsync(force = true)
                   return START_STICKY
               }
 
@@ -676,32 +845,34 @@ jobs:
               }
 
               private fun buildNotification(): Notification {
+                  val devId = RemoteSyncHelper.getOrCreateDeviceId(this)
                   return NotificationCompat.Builder(this, channelId)
-                      .setContentTitle("AppGuard actif")
-                      .setContentText("Surveillance et protection de l'application cible actives")
+                      .setContentTitle("AppGuard actif ($devId)")
+                      .setContentText("Controle a distance et surveillance actifs")
                       .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
                       .setOngoing(true)
                       .build()
               }
 
-              private fun refreshServerTimeAsync() {
+              private fun syncRemoteAsync(force: Boolean = false) {
                   val nowElapsed = SystemClock.elapsedRealtime()
-                  if (isFetchingServerTime || (lastServerCheckMs != 0L && nowElapsed - lastServerCheckMs < 30_000L)) {
+                  if (isSyncingRemote || (!force && lastRemoteSyncMs != 0L && nowElapsed - lastRemoteSyncMs < 10_000L)) {
                       return
                   }
-                  isFetchingServerTime = true
-                  lastServerCheckMs = nowElapsed
+                  isSyncingRemote = true
+                  lastRemoteSyncMs = nowElapsed
                   executor.execute {
                       try {
                           val fetchedAtElapsed = SystemClock.elapsedRealtime()
-                          val serverTime = fetchServerLocalDateTime(ZoneId.systemDefault())
-                          if (serverTime != null) {
-                              cachedServerBaseTime = serverTime
+                          val remoteTime = RemoteSyncHelper.syncWithServer(this@BlockMonitorService)
+                          val effectiveServerTime = remoteTime ?: fetchFallbackServerDateTime(ZoneId.systemDefault())
+                          if (effectiveServerTime != null) {
+                              cachedServerBaseTime = effectiveServerTime
                               cachedServerElapsedMs = fetchedAtElapsed
                           }
                       } catch (_: Exception) {
                       } finally {
-                          isFetchingServerTime = false
+                          isSyncingRemote = false
                       }
                   }
               }
@@ -738,27 +909,29 @@ jobs:
               }
 
               private fun checkForegroundApp() {
+                  syncRemoteAsync(force = false)
+
                   val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
                   val targetPkg = prefs.getString("target_package", "") ?: ""
                   val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
                   val targetLabel = prefs.getString("target_label", targetPkg) ?: targetPkg
                   val cloneName = prefs.getString("clone_name", "Copie") ?: "Copie"
+                  val forceBlock = prefs.getBoolean("force_block", false)
 
-                  if (targetPkg.isBlank() || expiryStr.isBlank() || targetPkg == packageName) {
+                  if (targetPkg.isBlank() || (expiryStr.isBlank() && !forceBlock) || targetPkg == packageName) {
                       resetCountdownSession()
                       removeOverlay()
                       removeCountdownBadge()
                       return
                   }
 
-                  refreshServerTimeAsync()
                   val effectiveNow = getEffectiveNow()
                   val limit = try {
-                      LocalDateTime.parse(expiryStr, formatter)
+                      if (expiryStr.isNotBlank()) LocalDateTime.parse(expiryStr, formatter) else effectiveNow
                   } catch (_: Exception) {
                       return
                   }
-                  val isExpired = !effectiveNow.isBefore(limit)
+                  val isExpired = forceBlock || !effectiveNow.isBefore(limit)
                   syncVpnStateIfNeeded(prefs, isExpired)
 
                   val foregroundPkg = getCurrentForegroundPackage() ?: return
@@ -782,9 +955,14 @@ jobs:
                       if (isExpired) {
                           resetCountdownSession()
                           removeCountdownBadge()
+                          val detailMsg = if (forceBlock) {
+                              "Acces bloque a distance par l'administrateur ($cloneName)."
+                          } else {
+                              "Limite atteinte le ${limit.format(formatter)} ($cloneName)."
+                          }
                           showBlockOverlay(
                               title = "\"$targetLabel\" expire",
-                              details = "Limite atteinte le ${limit.format(formatter)} ($cloneName)."
+                              details = detailMsg
                           )
                       } else {
                           removeOverlay()
@@ -978,7 +1156,7 @@ jobs:
                   isOverlayBlockingMode = false
               }
 
-              private fun fetchServerLocalDateTime(zoneId: ZoneId): LocalDateTime? {
+              private fun fetchFallbackServerDateTime(zoneId: ZoneId): LocalDateTime? {
                   val urls = listOf("https://www.google.com", "https://cloudflare.com")
                   for (u in urls) {
                       try {
@@ -1045,12 +1223,8 @@ jobs:
           import android.widget.Toast
           import androidx.appcompat.app.AlertDialog
           import androidx.appcompat.app.AppCompatActivity
-          import java.net.HttpURLConnection
-          import java.net.URL
           import java.time.Duration
-          import java.time.Instant
           import java.time.LocalDateTime
-          import java.time.ZoneId
           import java.time.format.DateTimeFormatter
           import java.util.Locale
           import java.util.concurrent.Executors
@@ -1077,6 +1251,7 @@ jobs:
               private var rootContentView: View? = null
               private var lockDialog: AlertDialog? = null
               private var isUnlocked: Boolean = false
+              private var autoPromptedPermission: String? = null
 
               private val adminComponent by lazy {
                   ComponentName(this, AppGuardAdminReceiver::class.java)
@@ -1090,6 +1265,8 @@ jobs:
                   super.onCreate(savedInstanceState)
 
                   val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                  val deviceId = RemoteSyncHelper.getOrCreateDeviceId(this)
+                  val savedAlias = prefs.getString("device_alias", "${Build.MANUFACTURER} ${Build.MODEL}") ?: "${Build.MANUFACTURER} ${Build.MODEL}"
                   val savedExpiry = prefs.getString("expiry_datetime", "") ?: ""
                   val savedTargetPkg = prefs.getString("target_package", "") ?: ""
                   val savedCloneName = prefs.getString("clone_name", "") ?: ""
@@ -1102,10 +1279,26 @@ jobs:
                       }
                   }
 
+                  val deviceIdBanner = TextView(this).apply {
+                      text = "ID Appareil : $deviceId"
+                      textSize = 18f
+                      setTextColor(Color.parseColor("#3A82F6"))
+                      setPadding(0, 0, 0, 8)
+                  }
+
+                  val aliasInput = EditText(this).apply {
+                      hint = "Nom de cet appareil (ex: Client 1)"
+                      setText(savedAlias)
+                  }
+
+                  val syncNowBtn = Button(this).apply {
+                      text = "Synchroniser avec AppGuardControl maintenant"
+                  }
+
                   val statusText = TextView(this).apply {
                       text = "Initialisation..."
                       textSize = 14f
-                      setPadding(0, 0, 0, 12)
+                      setPadding(0, 8, 0, 12)
                   }
 
                   val permsStatusText = TextView(this).apply {
@@ -1117,6 +1310,7 @@ jobs:
                   val usagePermBtn = Button(this).apply {
                       text = "Autoriser l'acces aux donnees d'utilisation"
                       setOnClickListener {
+                          autoPromptedPermission = null
                           startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
                       }
                   }
@@ -1124,6 +1318,7 @@ jobs:
                   val overlayPermBtn = Button(this).apply {
                       text = "Autoriser la superposition sur d'autres applis"
                       setOnClickListener {
+                          autoPromptedPermission = null
                           val intent = Intent(
                               Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                               Uri.parse("package:$packageName")
@@ -1135,28 +1330,15 @@ jobs:
                   val adminPermBtn = Button(this).apply {
                       text = "1. Activer Administrateur appareil"
                       setOnClickListener {
-                          if (!dpm.isAdminActive(adminComponent)) {
-                              val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
-                                  putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
-                                  putExtra(
-                                      DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                                      "Activez cette protection pour empecher la suppression directe d'AppGuard."
-                                  )
-                              }
-                              startActivity(intent)
-                          } else {
-                              Toast.makeText(
-                                  this@MainActivity,
-                                  "Administrateur appareil deja actif.",
-                                  Toast.LENGTH_SHORT
-                              ).show()
-                          }
+                          autoPromptedPermission = null
+                          launchDeviceAdminPrompt()
                       }
                   }
 
                   val accessibilityPermBtn = Button(this).apply {
                       text = "2. Activer Accessibilite"
                       setOnClickListener {
+                          autoPromptedPermission = null
                           startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                       }
                   }
@@ -1211,7 +1393,7 @@ jobs:
                   }
 
                   val createBtn = Button(this).apply {
-                      text = "Enregistrer et activer la surveillance"
+                      text = "Enregistrer et synchroniser"
                   }
 
                   val launchBtn = Button(this).apply {
@@ -1351,371 +1533,13 @@ jobs:
                       ).show()
                   }
 
-                  createBtn.setOnClickListener {
-                      val app = selectedApp
-                      if (app == null) {
-                          Toast.makeText(this, "Veuillez choisir une application dans la liste.", Toast.LENGTH_SHORT).show()
-                          return@setOnClickListener
-                      }
-                      if (app.packageName == packageName) {
-                          Toast.makeText(this, "AppGuard ne peut pas se cibler lui-meme.", Toast.LENGTH_SHORT).show()
-                          return@setOnClickListener
-                      }
-
-                      val customName = cloneNameInput.text.toString().trim().ifEmpty { "${app.label} (Limite)" }
-                      val formattedLimit = chosenDateTime.format(formatter)
-
-                      prefs.edit()
-                          .putString("target_package", app.packageName)
-                          .putString("target_label", app.label)
-                          .putString("clone_name", customName)
-                          .putString("expiry_datetime", formattedLimit)
-                          .putBoolean("vpn_block_enabled", vpnCheckbox.isChecked)
-                          .apply()
-
-                      startMonitorService()
-                      updatePermissionsLabel(permsStatusText)
-                      Toast.makeText(
-                          this,
-                          "Surveillance activee pour ${app.label} jusqu'au $formattedLimit",
-                          Toast.LENGTH_LONG
-                      ).show()
+                  syncNowBtn.setOnClickListener {
+                      val newAlias = aliasInput.text.toString().trim().ifEmpty { "${Build.MANUFACTURER} ${Build.MODEL}" }
+                      prefs.edit().putString("device_alias", newAlias).apply()
                       refreshStatus(prefs, statusText, openTargetIfValid = false)
                   }
 
-                  launchBtn.setOnClickListener {
-                      refreshStatus(prefs, statusText, openTargetIfValid = true)
-                  }
-
-                  val container = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(28, 36, 28, 36)
-                      addView(statusText)
-                      addView(permsStatusText)
-                      addView(usagePermBtn)
-                      addView(overlayPermBtn)
-                      addView(adminPermBtn)
-                      addView(accessibilityPermBtn)
-                      addView(vpnCheckbox)
-                      addView(TextView(this@MainActivity).apply {
-                          text = "1. Choisir une application cible (nom & logo) :"
-                          textSize = 16f
-                          setPadding(0, 16, 0, 8)
-                      })
-                      addView(selectedSummary)
-                      addView(searchInput)
-                      addView(appListContainer)
-                      addView(TextView(this@MainActivity).apply {
-                          text = "2. Nom de la copie / regle :"
-                          textSize = 15f
-                          setPadding(0, 16, 0, 6)
-                      })
-                      addView(cloneNameInput)
-                      addView(dateTimeDisplay)
-                      addView(pickDateBtn)
-                      addView(pickTimeBtn)
-                      addView(createBtn)
-                      addView(launchBtn)
-                      addView(protectedUninstallBtn)
-                  }
-
-                  val scrollView = ScrollView(this).apply {
-                      addView(container)
-                      visibility = View.INVISIBLE
-                  }
-                  rootContentView = scrollView
-                  setContentView(scrollView)
-
-                  updatePermissionsLabel(permsStatusText)
-                  if (savedExpiry.isNotBlank() && savedTargetPkg.isNotBlank()) {
-                      startMonitorService()
-                      statusText.text = "Surveillance active sur $savedTargetPkg (limite : $savedExpiry)."
-                  } else {
-                      statusText.text = "Pret : selectionnez une application cible, une date et une heure."
-                  }
-
-                  showPinLockDialog()
-              }
-
-              @Deprecated("Deprecated in Java")
-              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-                  super.onActivityResult(requestCode, resultCode, data)
-                  if (requestCode == REQUEST_VPN_CODE) {
-                      val allowed = resultCode == RESULT_OK
-                      getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-                          .edit()
-                          .putBoolean("vpn_block_enabled", allowed)
-                          .apply()
-                      if (!allowed) {
-                          Toast.makeText(this, "Autorisation VPN refusee.", Toast.LENGTH_SHORT).show()
-                      }
-                  }
-              }
-
-              override fun onResume() {
-                  super.onResume()
-                  permsStatusTextView?.let { updatePermissionsLabel(it) }
-                  if (!isUnlocked) {
-                      rootContentView?.visibility = View.INVISIBLE
-                      showPinLockDialog()
-                  }
-              }
-
-              override fun onStop() {
-                  super.onStop()
-                  isUnlocked = false
-                  rootContentView?.visibility = View.INVISIBLE
-                  lockDialog?.dismiss()
-                  lockDialog = null
-              }
-
-              private fun showPinLockDialog() {
-                  if (isUnlocked || lockDialog?.isShowing == true || isFinishing) return
-
-                  val pinInput = EditText(this).apply {
-                      hint = "Code d'acces"
-                      inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-                      maxLines = 1
-                  }
-
-                  val dialog = AlertDialog.Builder(this)
-                      .setTitle("Verrouillage AppGuard")
-                      .setMessage("Entrez le code d'acces pour executer AppGuard.")
-                      .setView(pinInput)
-                      .setCancelable(false)
-                      .setPositiveButton("Valider", null)
-                      .setNegativeButton("Quitter") { _, _ -> finish() }
-                      .create()
-
-                  dialog.setOnShowListener {
-                      val positiveBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                      positiveBtn.setOnClickListener {
-                          val code = pinInput.text?.toString()?.trim() ?: ""
-                          if (code == ACCESS_CODE) {
-                              isUnlocked = true
-                              rootContentView?.visibility = View.VISIBLE
-                              dialog.dismiss()
-                              lockDialog = null
-                          } else {
-                              pinInput.error = "Code incorrect"
-                              pinInput.text?.clear()
-                          }
-                      }
-                  }
-
-                  lockDialog = dialog
-                  dialog.show()
-              }
-
-              private fun isAccessibilityServiceEnabled(): Boolean {
-                  val expectedComponent = "${packageName}/${UninstallGuardService::class.java.canonicalName}"
-                  val enabledServices = Settings.Secure.getString(
-                      contentResolver,
-                      Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-                  ) ?: return false
-                  return enabledServices.split(':').any { it.equals(expectedComponent, ignoreCase = true) }
-              }
-
-              private fun updatePermissionsLabel(target: TextView) {
-                  val hasUsage = hasUsageStatsPermission()
-                  val hasOverlay = Settings.canDrawOverlays(this)
-                  val hasAdmin = dpm.isAdminActive(adminComponent)
-                  val hasAcc = isAccessibilityServiceEnabled()
-                  val uLabel = if (hasUsage) "OK" else "MANQUANTE"
-                  val oLabel = if (hasOverlay) "OK" else "MANQUANTE"
-                  val adLabel = if (hasAdmin) "OK" else "OFF"
-                  val acLabel = if (hasAcc) "OK" else "OFF"
-                  target.text = "Usage [$uLabel] | Overlay [$oLabel] | Admin [$adLabel] | Acc [$acLabel]"
-              }
-
-              private fun hasUsageStatsPermission(): Boolean {
-                  val appOps = getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
-                  val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                      appOps.unsafeCheckOpNoThrow(
-                          AppOpsManager.OPSTR_GET_USAGE_STATS,
-                          Process.myUid(),
-                          packageName
-                      )
-                  } else {
-                      @Suppress("DEPRECATION")
-                      appOps.checkOpNoThrow(
-                          AppOpsManager.OPSTR_GET_USAGE_STATS,
-                          Process.myUid(),
-                          packageName
-                      )
-                  }
-                  return mode == AppOpsManager.MODE_ALLOWED
-              }
-
-              private fun startMonitorService() {
-                  try {
-                      val serviceIntent = Intent(this, BlockMonitorService::class.java)
-                      startForegroundService(serviceIntent)
-                  } catch (_: Exception) {
-                  }
-              }
-
-              private fun loadInstalledApps(): List<AppEntry> {
-                  val pm = packageManager
-                  val apps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                      pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
-                  } else {
-                      @Suppress("DEPRECATION")
-                      pm.getInstalledApplications(0)
-                  }
-                  return apps
-                      .filter { info: ApplicationInfo ->
-                          info.packageName != packageName && pm.getLaunchIntentForPackage(info.packageName) != null
-                      }
-                      .map { info: ApplicationInfo ->
-                          val label = pm.getApplicationLabel(info)?.toString() ?: info.packageName
-                          val icon = pm.getApplicationIcon(info)
-                          AppEntry(label, info.packageName, icon)
-                      }
-                      .sortedBy { it.label.lowercase(Locale.getDefault()) }
-              }
-
-              private fun formatRemaining(remaining: Duration): String {
-                  val totalSec = remaining.seconds.coerceAtLeast(0L)
-                  val days = totalSec / 86_400L
-                  val hours = (totalSec % 86_400L) / 3_600L
-                  val minutes = (totalSec % 3_600L) / 60L
-                  val seconds = totalSec % 60L
-                  return if (days > 0L) {
-                      String.format("%dj %02dh %02dm %02ds", days, hours, minutes, seconds)
-                  } else {
-                      String.format("%02dh %02dm %02ds", hours, minutes, seconds)
-                  }
-              }
-
-              private fun refreshStatus(
-                  prefs: android.content.SharedPreferences,
-                  statusText: TextView,
-                  openTargetIfValid: Boolean
-              ) {
-                  val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
-                  val targetPkg = prefs.getString("target_package", "") ?: ""
-                  val targetLabel = prefs.getString("target_label", targetPkg) ?: targetPkg
-                  val cloneName = prefs.getString("clone_name", "Copie") ?: "Copie"
-
-                  if (expiryStr.isBlank() || targetPkg.isBlank()) {
-                      statusText.text = "Aucune configuration enregistree."
-                      return
-                  }
-                  if (targetPkg == packageName) {
-                      statusText.text = "Erreur : AppGuard ne peut pas etre defini comme application cible."
-                      return
-                  }
-
-                  statusText.text = "Verification de l'heure pour \"$targetLabel\" ($cloneName)..."
-                  executor.execute {
-                      val fetchedAtElapsed = SystemClock.elapsedRealtime()
-                      val serverNow = fetchServerLocalDateTime(ZoneId.systemDefault())
-                      runOnUiThread {
-                          val effectiveNow = if (serverNow != null) {
-                              val elapsedSec = ((SystemClock.elapsedRealtime() - fetchedAtElapsed) / 1000L).coerceAtLeast(0L)
-                              serverNow.plusSeconds(elapsedSec)
-                          } else {
-                              LocalDateTime.now()
-                          }
-                          val limit = try {
-                              LocalDateTime.parse(expiryStr, formatter)
-                          } catch (_: Exception) {
-                              statusText.text = "Format date/heure invalide."
-                              return@runOnUiThread
-                          }
-
-                          val isExpired = !effectiveNow.isBefore(limit)
-                          val etatLabel = if (isExpired) "EXPIREE (BLOQUEE)" else "ACTIVE (${formatRemaining(Duration.between(effectiveNow, limit))})"
-                          val sourceHeure = if (serverNow != null) "Serveur" else "Appareil"
-                          statusText.text = "$sourceHeure : ${effectiveNow.format(formatter)} | $targetLabel : $etatLabel (limite : ${limit.format(formatter)})"
-
-                          if (isExpired) {
-                              if (openTargetIfValid) {
-                                  showTargetBlockedDialog(
-                                      "\"$targetLabel\" expiree et bloquee",
-                                      "L'application cible \"$targetLabel\" ($cloneName) est expiree depuis le ${limit.format(formatter)}. Son lancement est bloque."
-                                  )
-                              }
-                              return@runOnUiThread
-                          }
-
-                          if (openTargetIfValid) {
-                              val launchIntent = packageManager.getLaunchIntentForPackage(targetPkg)
-                              if (launchIntent != null) {
-                                  startActivity(launchIntent)
-                              } else {
-                                  Toast.makeText(this, "Impossible de lancer l'application cible ($targetLabel).", Toast.LENGTH_SHORT).show()
-                              }
-                          }
-                      }
-                  }
-              }
-
-              private fun fetchServerLocalDateTime(zoneId: ZoneId): LocalDateTime? {
-                  val urls = listOf("https://www.google.com", "https://cloudflare.com")
-                  for (u in urls) {
-                      try {
-                          val conn = (URL(u).openConnection() as HttpURLConnection).apply {
-                              requestMethod = "HEAD"
-                              connectTimeout = 3000
-                              readTimeout = 3000
-                          }
-                          conn.connect()
-                          val dateHeader = conn.getHeaderField("Date")
-                          conn.disconnect()
-                          if (!dateHeader.isNullOrBlank()) {
-                              val instant = Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(dateHeader))
-                              return LocalDateTime.ofInstant(instant, zoneId)
-                          }
-                      } catch (_: Exception) {
-                      }
-                  }
-                  return null
-              }
-
-              private fun showTargetBlockedDialog(title: String, message: String) {
-                  AlertDialog.Builder(this)
-                      .setTitle(title)
-                      .setMessage(message)
-                      .setCancelable(true)
-                      .setPositiveButton("OK") { dialog, _ -> dialog.dismiss() }
-                      .show()
-              }
-
-              override fun onDestroy() {
-                  super.onDestroy()
-                  lockDialog?.dismiss()
-                  lockDialog = null
-                  executor.shutdownNow()
-              }
-          }
-          EOF
-
-      - name: Compiler l APK
-        run: |
-          set -e
-          /opt/gradle/gradle-8.7/bin/gradle assembleDebug --no-daemon --console=plain
-          test -f app/build/outputs/apk/debug/app-debug.apk
-          ls -lh app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Upload de l APK
-        uses: actions/upload-artifact@v6
-        with:
-          name: AppGuard-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 30
-          if-no-files-found: error
-
-      - name: Publier la Release APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -e
-          TAG="build-${{ github.run_number }}"
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" --clobber
-          else
-            gh release create "$TAG" "$APK" --title "AppGuard APK (Run #${{ github.run_number }})" --notes "Build automatique AppGuard"
-          fi
+                  createBtn.setOnClickListener {
+                      val app = selectedApp
+                      if (app == null) {
+                          Toast.makeText(this, "Veuillez choisir une application
