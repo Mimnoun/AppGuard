@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - master
   workflow_dispatch:
 
 env:
@@ -2190,4 +2191,168 @@ jobs:
                           TimePickerDialog(
                               this@ControlMainActivity,
                               { _, h, min ->
-                               
+                                  chosenDateTime = chosenDateTime.withHour(h).withMinute(min)
+                                  dateTimeLabel.text = "Nouvelle date limite : ${chosenDateTime.format(formatter)}"
+                              },
+                              chosenDateTime.hour,
+                              chosenDateTime.minute,
+                              true
+                          ).show()
+                      }
+                  }
+
+                  vpnCheck = CheckBox(this).apply {
+                      text = "Activer blocage reseau (VPN) apres expiration"
+                  }
+
+                  forceBlockCheck = CheckBox(this).apply {
+                      text = "Bloquer immediatement a distance (verrouillage force)"
+                  }
+
+                  val sendRuleBtn = Button(this).apply {
+                      text = "Envoyer la date limite a cet appareil"
+                      setOnClickListener { pushRuleToSelectedDevice(clearRule = false) }
+                  }
+
+                  val clearRuleBtn = Button(this).apply {
+                      text = "Lever toutes les restrictions sur cet appareil"
+                      setOnClickListener { pushRuleToSelectedDevice(clearRule = true) }
+                  }
+
+                  val mainLayout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(28, 36, 28, 36)
+                      addView(titleBanner)
+                      addView(statusHeader)
+                      addView(refreshBtn)
+                      addView(TextView(this@ControlMainActivity).apply {
+                          text = "Appareils AppGuard connectes :"
+                          textSize = 16f
+                          setPadding(0, 14, 0, 6)
+                      })
+                      addView(devicesContainer)
+                      addView(selectedDeviceTitle)
+                      addView(TextView(this@ControlMainActivity).apply {
+                          text = "Application a controler sur cet appareil :"
+                          textSize = 14f
+                          setPadding(0, 6, 0, 4)
+                      })
+                      addView(appSpinner)
+                      addView(manualPkgInput)
+                      addView(cloneNameInput)
+                      addView(dateTimeLabel)
+                      addView(pickDateBtn)
+                      addView(pickTimeBtn)
+                      addView(vpnCheck)
+                      addView(forceBlockCheck)
+                      addView(sendRuleBtn)
+                      addView(clearRuleBtn)
+                  }
+
+                  val scroll = ScrollView(this).apply {
+                      addView(mainLayout)
+                      visibility = View.INVISIBLE
+                  }
+                  rootContentView = scroll
+                  setContentView(scroll)
+
+                  handler.post(liveTickRunnable)
+                  showMasterPinDialog()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  if (!isUnlocked) {
+                      rootContentView?.visibility = View.INVISIBLE
+                      showMasterPinDialog()
+                  } else {
+                      updateAllDeviceCountdowns()
+                  }
+              }
+
+              override fun onStop() {
+                  super.onStop()
+                  isUnlocked = false
+                  rootContentView?.visibility = View.INVISIBLE
+                  lockDialog?.dismiss()
+                  lockDialog = null
+              }
+
+              private fun getEffectiveNow(): LocalDateTime {
+                  val base = cachedServerBaseTime ?: return LocalDateTime.now()
+                  val elapsedSec = ((SystemClock.elapsedRealtime() - cachedServerElapsedMs) / 1000L).coerceAtLeast(0L)
+                  return base.plusSeconds(elapsedSec)
+              }
+
+              private fun formatRemaining(remaining: Duration): String {
+                  val totalSec = remaining.seconds.coerceAtLeast(0L)
+                  val days = totalSec / 86_400L
+                  val hours = (totalSec % 86_400L) / 3_600L
+                  val minutes = (totalSec % 3_600L) / 60L
+                  val seconds = totalSec % 60L
+                  return if (days > 0L) {
+                      String.format("%dj %02dh %02dm %02ds", days, hours, minutes, seconds)
+                  } else {
+                      String.format("%02dh %02dm %02ds", hours, minutes, seconds)
+                  }
+              }
+
+              private fun formatDeviceCountdown(dev: RemoteDevice): String {
+                  if (dev.forceBlock) return "BLOQUE FORCE"
+                  if (dev.targetPackage.isBlank() || dev.expiryDatetime.isBlank()) return "SANS LIMITE"
+                  val limit = try {
+                      LocalDateTime.parse(dev.expiryDatetime, formatter)
+                  } catch (_: Exception) {
+                      return "DATE INVALIDE"
+                  }
+                  val now = getEffectiveNow()
+                  if (!now.isBefore(limit)) return "EXPIRE (00h 00m 00s)"
+                  return formatRemaining(Duration.between(now, limit))
+              }
+
+              private fun updateAllDeviceCountdowns() {
+                  for (dev in devicesList) {
+                      deviceCountdownViews[dev.deviceId]?.text = "Compte a rebours : ${formatDeviceCountdown(dev)}"
+                  }
+              }
+
+              private fun showMasterPinDialog() {
+                  if (isUnlocked || lockDialog?.isShowing == true || isFinishing) return
+
+                  val pinInput = EditText(this).apply {
+                      hint = "Code Maitre"
+                      inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                      maxLines = 1
+                  }
+
+                  val dialog = AlertDialog.Builder(this)
+                      .setTitle("AppGuardControl")
+                      .setMessage("Entrez le code maitre pour administrer les appareils.")
+                      .setView(pinInput)
+                      .setCancelable(false)
+                      .setPositiveButton("Entrer", null)
+                      .setNegativeButton("Quitter") { _, _ -> finish() }
+                      .create()
+
+                  dialog.setOnShowListener {
+                      dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                          if (pinInput.text?.toString()?.trim() == ControlConfig.MASTER_PIN) {
+                              isUnlocked = true
+                              rootContentView?.visibility = View.VISIBLE
+                              dialog.dismiss()
+                              lockDialog = null
+                              loadDevicesFromServer()
+                          } else {
+                              pinInput.error = "Code incorrect"
+                              pinInput.text?.clear()
+                          }
+                      }
+                  }
+
+                  lockDialog = dialog
+                  dialog.show()
+              }
+
+              private fun loadDevicesFromServer() {
+                  val baseUrl = ControlConfig.FIREBASE_BASE_URL.trimEnd('/')
+                  if (!baseUrl.startsWith("http") || base
