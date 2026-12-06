@@ -1252,7 +1252,7 @@ jobs:
               private var rootContentView: View? = null
               private var lockDialog: AlertDialog? = null
               private var isUnlocked: Boolean = false
-              private var autoPromptedPermission: String? = null
+              private var lastLaunchedStep: String? = null
 
               private val adminComponent by lazy {
                   ComponentName(this, AppGuardAdminReceiver::class.java)
@@ -1311,7 +1311,7 @@ jobs:
                   val usagePermBtn = Button(this).apply {
                       text = "Autoriser l'acces aux donnees d'utilisation"
                       setOnClickListener {
-                          autoPromptedPermission = null
+                          lastLaunchedStep = null
                           startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
                       }
                   }
@@ -1319,7 +1319,7 @@ jobs:
                   val overlayPermBtn = Button(this).apply {
                       text = "Autoriser la superposition sur d'autres applis"
                       setOnClickListener {
-                          autoPromptedPermission = null
+                          lastLaunchedStep = null
                           val intent = Intent(
                               Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                               Uri.parse("package:$packageName")
@@ -1331,7 +1331,7 @@ jobs:
                   val adminPermBtn = Button(this).apply {
                       text = "1. Activer Administrateur appareil"
                       setOnClickListener {
-                          autoPromptedPermission = null
+                          lastLaunchedStep = null
                           launchDeviceAdminPrompt()
                       }
                   }
@@ -1339,7 +1339,7 @@ jobs:
                   val accessibilityPermBtn = Button(this).apply {
                       text = "2. Activer Accessibilite"
                       setOnClickListener {
-                          autoPromptedPermission = null
+                          lastLaunchedStep = null
                           startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                       }
                   }
@@ -1622,7 +1622,6 @@ jobs:
                   setContentView(scrollView)
 
                   updatePermissionsLabel(permsStatusText)
-                  startMonitorService()
                   if (savedExpiry.isNotBlank() && savedTargetPkg.isNotBlank()) {
                       statusText.text = "Surveillance active sur $savedTargetPkg (limite : $savedExpiry)."
                   } else {
@@ -1632,21 +1631,18 @@ jobs:
                   showPinLockDialog()
               }
 
-              private fun launchDeviceAdminPrompt() {
-                  if (!dpm.isAdminActive(adminComponent)) {
-                      val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
-                          putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
-                          putExtra(
-                              DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                              "Activez cette protection pour empecher la suppression directe d'AppGuard."
-                          )
-                      }
-                      startActivity(intent)
-                  }
+              private fun allRequiredPermissionsGranted(): Boolean {
+                  return hasUsageStatsPermission() &&
+                      Settings.canDrawOverlays(this) &&
+                      dpm.isAdminActive(adminComponent) &&
+                      isAccessibilityServiceEnabled()
               }
 
-              private fun advanceSequentialPermissions() {
-                  if (!isUnlocked || isFinishing) return
+              private fun enforceSequentialPermissionsWithoutDashboard(): Boolean {
+                  if (!isUnlocked || isFinishing) {
+                      rootContentView?.visibility = View.INVISIBLE
+                      return false
+                  }
 
                   val nextMissing = when {
                       !hasUsageStatsPermission() -> "USAGE"
@@ -1657,15 +1653,19 @@ jobs:
                   }
 
                   if (nextMissing == null) {
-                      autoPromptedPermission = null
+                      lastLaunchedStep = null
+                      rootContentView?.visibility = View.VISIBLE
                       startMonitorService()
-                      return
+                      return true
                   }
 
-                  if (autoPromptedPermission == nextMissing) {
-                      return
+                  // Garde l'ecran principal masque tant que la chaine n'est pas complete
+                  rootContentView?.visibility = View.INVISIBLE
+
+                  if (lastLaunchedStep == nextMissing) {
+                      return false
                   }
-                  autoPromptedPermission = nextMissing
+                  lastLaunchedStep = nextMissing
 
                   when (nextMissing) {
                       "USAGE" -> {
@@ -1706,6 +1706,20 @@ jobs:
                           startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                       }
                   }
+                  return false
+              }
+
+              private fun launchDeviceAdminPrompt() {
+                  if (!dpm.isAdminActive(adminComponent)) {
+                      val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                          putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
+                          putExtra(
+                              DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                              "Activez cette protection pour empecher la suppression directe d'AppGuard."
+                          )
+                      }
+                      startActivity(intent)
+                  }
               }
 
               @Deprecated("Deprecated in Java")
@@ -1730,13 +1744,14 @@ jobs:
                       rootContentView?.visibility = View.INVISIBLE
                       showPinLockDialog()
                   } else {
-                      advanceSequentialPermissions()
+                      enforceSequentialPermissionsWithoutDashboard()
                   }
               }
 
               override fun onStop() {
                   super.onStop()
                   isUnlocked = false
+                  lastLaunchedStep = null
                   rootContentView?.visibility = View.INVISIBLE
                   lockDialog?.dismiss()
                   lockDialog = null
@@ -1753,7 +1768,7 @@ jobs:
 
                   val dialog = AlertDialog.Builder(this)
                       .setTitle("Verrouillage AppGuard")
-                      .setMessage("Entrez le code d'acces pour executer AppGuard.")
+                      .setMessage("Entrez le code d'acces pour lancer la configuration.")
                       .setView(pinInput)
                       .setCancelable(false)
                       .setPositiveButton("Valider", null)
@@ -1766,12 +1781,11 @@ jobs:
                           val code = pinInput.text?.toString()?.trim() ?: ""
                           if (code == ACCESS_CODE) {
                               isUnlocked = true
-                              autoPromptedPermission = null
-                              rootContentView?.visibility = View.VISIBLE
+                              lastLaunchedStep = null
                               dialog.dismiss()
                               lockDialog = null
                               updatePermissionsLabel(permsStatusTextView ?: return@setOnClickListener)
-                              advanceSequentialPermissions()
+                              enforceSequentialPermissionsWithoutDashboard()
                           } else {
                               pinInput.error = "Code incorrect"
                               pinInput.text?.clear()
@@ -1824,6 +1838,7 @@ jobs:
               }
 
               private fun startMonitorService() {
+                  if (!allRequiredPermissionsGranted()) return
                   try {
                       val serviceIntent = Intent(this, BlockMonitorService::class.java)
                       startForegroundService(serviceIntent)
@@ -1975,384 +1990,4 @@ jobs:
           }
 
           dependencies {
-              implementation("androidx.core:core-ktx:1.13.1")
-              implementation("androidx.appcompat:appcompat:1.7.0")
-              implementation("com.google.android.material:material:1.12.0")
-          }
-          EOF
-
-          cat << 'EOF' > control/src/main/res/values/strings.xml
-          <resources>
-              <string name="app_name">AppGuardControl</string>
-          </resources>
-          EOF
-
-          cat << 'EOF' > control/src/main/res/values/themes.xml
-          <resources>
-              <style name="Theme.AppGuardControl" parent="Theme.Material3.DayNight.NoActionBar">
-                  <item name="colorPrimary">#10B981</item>
-              </style>
-          </resources>
-          EOF
-
-          cat << 'EOF' > control/src/main/AndroidManifest.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
-              <uses-permission android:name="android.permission.INTERNET" />
-              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-
-              <application
-                  android:allowBackup="true"
-                  android:label="@string/app_name"
-                  android:supportsRtl="true"
-                  android:theme="@style/Theme.AppGuardControl">
-
-                  <activity
-                      android:name=".ControlMainActivity"
-                      android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-              </application>
-          </manifest>
-          EOF
-
-          cat << EOF > control/src/main/java/com/example/appguardcontrol/ControlConfig.kt
-          package com.example.appguardcontrol
-
-          object ControlConfig {
-              const val FIREBASE_BASE_URL = "${FIREBASE_URL}"
-              const val MASTER_PIN = "5972"
-          }
-          EOF
-
-          cat << 'EOF' > control/src/main/java/com/example/appguardcontrol/ControlMainActivity.kt
-          package com.example.appguardcontrol
-
-          import android.app.DatePickerDialog
-          import android.app.TimePickerDialog
-          import android.graphics.Color
-          import android.os.Bundle
-          import android.os.Handler
-          import android.os.Looper
-          import android.os.SystemClock
-          import android.text.InputType
-          import android.view.View
-          import android.widget.ArrayAdapter
-          import android.widget.Button
-          import android.widget.CheckBox
-          import android.widget.EditText
-          import android.widget.LinearLayout
-          import android.widget.ScrollView
-          import android.widget.Spinner
-          import android.widget.TextView
-          import android.widget.Toast
-          import androidx.appcompat.app.AlertDialog
-          import androidx.appcompat.app.AppCompatActivity
-          import org.json.JSONObject
-          import java.net.HttpURLConnection
-          import java.net.URL
-          import java.time.Duration
-          import java.time.Instant
-          import java.time.LocalDateTime
-          import java.time.ZoneId
-          import java.time.format.DateTimeFormatter
-          import java.util.concurrent.Executors
-
-          class ControlMainActivity : AppCompatActivity() {
-
-              data class RemoteAppItem(
-                  val label: String,
-                  val packageName: String
-              ) {
-                  override fun toString(): String = "$label ($packageName)"
-              }
-
-              data class RemoteDevice(
-                  val deviceId: String,
-                  val deviceName: String,
-                  val model: String,
-                  val targetPackage: String,
-                  val targetLabel: String,
-                  val cloneName: String,
-                  val expiryDatetime: String,
-                  val vpnEnabled: Boolean,
-                  val forceBlock: Boolean,
-                  val lastSeen: String,
-                  val installedApps: List<RemoteAppItem>
-              )
-
-              private val executor = Executors.newSingleThreadExecutor()
-              private val handler = Handler(Looper.getMainLooper())
-              private val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
-
-              private var devicesList: List<RemoteDevice> = emptyList()
-              private var selectedDevice: RemoteDevice? = null
-              private var chosenDateTime: LocalDateTime = LocalDateTime.now().plusHours(2)
-
-              @Volatile private var cachedServerBaseTime: LocalDateTime? = null
-              @Volatile private var cachedServerElapsedMs: Long = 0L
-
-              private val deviceCountdownViews = mutableMapOf<String, TextView>()
-
-              private var rootContentView: View? = null
-              private var lockDialog: AlertDialog? = null
-              private var isUnlocked: Boolean = false
-
-              private lateinit var statusHeader: TextView
-              private lateinit var devicesContainer: LinearLayout
-              private lateinit var selectedDeviceTitle: TextView
-              private lateinit var appSpinner: Spinner
-              private lateinit var manualPkgInput: EditText
-              private lateinit var cloneNameInput: EditText
-              private lateinit var dateTimeLabel: TextView
-              private lateinit var vpnCheck: CheckBox
-              private lateinit var forceBlockCheck: CheckBox
-
-              private val liveTickRunnable = object : Runnable {
-                  override fun run() {
-                      if (isUnlocked && devicesList.isNotEmpty()) {
-                          updateAllDeviceCountdowns()
-                      }
-                      handler.postDelayed(this, 1000L)
-                  }
-              }
-
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-
-                  val titleBanner = TextView(this).apply {
-                      text = "AppGuardControl — Poste Maitre"
-                      textSize = 20f
-                      setTextColor(Color.parseColor("#10B981"))
-                      setPadding(0, 0, 0, 8)
-                  }
-
-                  statusHeader = TextView(this).apply {
-                      text = "Appuyez sur Actualiser pour charger les appareils connectes."
-                      textSize = 13f
-                      setPadding(0, 0, 0, 12)
-                  }
-
-                  val refreshBtn = Button(this).apply {
-                      text = "Actualiser la liste des appareils"
-                      setOnClickListener { loadDevicesFromServer() }
-                  }
-
-                  devicesContainer = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(0, 8, 0, 16)
-                  }
-
-                  selectedDeviceTitle = TextView(this).apply {
-                      text = "Aucun appareil selectionne"
-                      textSize = 16f
-                      setPadding(0, 12, 0, 8)
-                  }
-
-                  appSpinner = Spinner(this)
-
-                  manualPkgInput = EditText(this).apply {
-                      hint = "Ou saisir un package manuellement (ex: com.whatsapp)"
-                  }
-
-                  cloneNameInput = EditText(this).apply {
-                      hint = "Nom de la regle / copie (ex: Licence 30 jours)"
-                  }
-
-                  dateTimeLabel = TextView(this).apply {
-                      text = "Nouvelle date limite : ${chosenDateTime.format(formatter)}"
-                      textSize = 15f
-                      setPadding(0, 12, 0, 8)
-                  }
-
-                  val pickDateBtn = Button(this).apply {
-                      text = "Choisir la date limite"
-                      setOnClickListener {
-                          DatePickerDialog(
-                              this@ControlMainActivity,
-                              { _, y, m, d ->
-                                  chosenDateTime = chosenDateTime.withYear(y).withMonth(m + 1).withDayOfMonth(d)
-                                  dateTimeLabel.text = "Nouvelle date limite : ${chosenDateTime.format(formatter)}"
-                              },
-                              chosenDateTime.year,
-                              chosenDateTime.monthValue - 1,
-                              chosenDateTime.dayOfMonth
-                          ).show()
-                      }
-                  }
-
-                  val pickTimeBtn = Button(this).apply {
-                      text = "Choisir l'heure limite"
-                      setOnClickListener {
-                          TimePickerDialog(
-                              this@ControlMainActivity,
-                              { _, h, min ->
-                                  chosenDateTime = chosenDateTime.withHour(h).withMinute(min)
-                                  dateTimeLabel.text = "Nouvelle date limite : ${chosenDateTime.format(formatter)}"
-                              },
-                              chosenDateTime.hour,
-                              chosenDateTime.minute,
-                              true
-                          ).show()
-                      }
-                  }
-
-                  vpnCheck = CheckBox(this).apply {
-                      text = "Activer blocage reseau (VPN) apres expiration"
-                  }
-
-                  forceBlockCheck = CheckBox(this).apply {
-                      text = "Bloquer immediatement a distance (verrouillage force)"
-                  }
-
-                  val sendRuleBtn = Button(this).apply {
-                      text = "Envoyer la date limite a cet appareil"
-                      setOnClickListener { pushRuleToSelectedDevice(clearRule = false) }
-                  }
-
-                  val clearRuleBtn = Button(this).apply {
-                      text = "Lever toutes les restrictions sur cet appareil"
-                      setOnClickListener { pushRuleToSelectedDevice(clearRule = true) }
-                  }
-
-                  val mainLayout = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(28, 36, 28, 36)
-                      addView(titleBanner)
-                      addView(statusHeader)
-                      addView(refreshBtn)
-                      addView(TextView(this@ControlMainActivity).apply {
-                          text = "Appareils AppGuard connectes :"
-                          textSize = 16f
-                          setPadding(0, 14, 0, 6)
-                      })
-                      addView(devicesContainer)
-                      addView(selectedDeviceTitle)
-                      addView(TextView(this@ControlMainActivity).apply {
-                          text = "Application a controler sur cet appareil :"
-                          textSize = 14f
-                          setPadding(0, 6, 0, 4)
-                      })
-                      addView(appSpinner)
-                      addView(manualPkgInput)
-                      addView(cloneNameInput)
-                      addView(dateTimeLabel)
-                      addView(pickDateBtn)
-                      addView(pickTimeBtn)
-                      addView(vpnCheck)
-                      addView(forceBlockCheck)
-                      addView(sendRuleBtn)
-                      addView(clearRuleBtn)
-                  }
-
-                  val scroll = ScrollView(this).apply {
-                      addView(mainLayout)
-                      visibility = View.INVISIBLE
-                  }
-                  rootContentView = scroll
-                  setContentView(scroll)
-
-                  handler.post(liveTickRunnable)
-                  showMasterPinDialog()
-              }
-
-              override fun onResume() {
-                  super.onResume()
-                  if (!isUnlocked) {
-                      rootContentView?.visibility = View.INVISIBLE
-                      showMasterPinDialog()
-                  } else {
-                      updateAllDeviceCountdowns()
-                  }
-              }
-
-              override fun onStop() {
-                  super.onStop()
-                  isUnlocked = false
-                  rootContentView?.visibility = View.INVISIBLE
-                  lockDialog?.dismiss()
-                  lockDialog = null
-              }
-
-              private fun getEffectiveNow(): LocalDateTime {
-                  val base = cachedServerBaseTime ?: return LocalDateTime.now()
-                  val elapsedSec = ((SystemClock.elapsedRealtime() - cachedServerElapsedMs) / 1000L).coerceAtLeast(0L)
-                  return base.plusSeconds(elapsedSec)
-              }
-
-              private fun formatRemaining(remaining: Duration): String {
-                  val totalSec = remaining.seconds.coerceAtLeast(0L)
-                  val days = totalSec / 86_400L
-                  val hours = (totalSec % 86_400L) / 3_600L
-                  val minutes = (totalSec % 3_600L) / 60L
-                  val seconds = totalSec % 60L
-                  return if (days > 0L) {
-                      String.format("%dj %02dh %02dm %02ds", days, hours, minutes, seconds)
-                  } else {
-                      String.format("%02dh %02dm %02ds", hours, minutes, seconds)
-                  }
-              }
-
-              private fun formatDeviceCountdown(dev: RemoteDevice): String {
-                  if (dev.forceBlock) return "BLOQUE FORCE"
-                  if (dev.targetPackage.isBlank() || dev.expiryDatetime.isBlank()) return "SANS LIMITE"
-                  val limit = try {
-                      LocalDateTime.parse(dev.expiryDatetime, formatter)
-                  } catch (_: Exception) {
-                      return "DATE INVALIDE"
-                  }
-                  val now = getEffectiveNow()
-                  if (!now.isBefore(limit)) return "EXPIRE (00h 00m 00s)"
-                  return formatRemaining(Duration.between(now, limit))
-              }
-
-              private fun updateAllDeviceCountdowns() {
-                  for (dev in devicesList) {
-                      deviceCountdownViews[dev.deviceId]?.text = "Compte a rebours : ${formatDeviceCountdown(dev)}"
-                  }
-              }
-
-              private fun showMasterPinDialog() {
-                  if (isUnlocked || lockDialog?.isShowing == true || isFinishing) return
-
-                  val pinInput = EditText(this).apply {
-                      hint = "Code Maitre"
-                      inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-                      maxLines = 1
-                  }
-
-                  val dialog = AlertDialog.Builder(this)
-                      .setTitle("AppGuardControl")
-                      .setMessage("Entrez le code maitre pour administrer les appareils.")
-                      .setView(pinInput)
-                      .setCancelable(false)
-                      .setPositiveButton("Entrer", null)
-                      .setNegativeButton("Quitter") { _, _ -> finish() }
-                      .create()
-
-                  dialog.setOnShowListener {
-                      dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                          if (pinInput.text?.toString()?.trim() == ControlConfig.MASTER_PIN) {
-                              isUnlocked = true
-                              rootContentView?.visibility = View.VISIBLE
-                              dialog.dismiss()
-                              lockDialog = null
-                              loadDevicesFromServer()
-                          } else {
-                              pinInput.error = "Code incorrect"
-                              pinInput.text?.clear()
-                          }
-                      }
-                  }
-
-                  lockDialog = dialog
-                  dialog.show()
-              }
-
-              private fun loadDevicesFromServer() {
-                  val baseUrl = ControlConfig.FIREBASE_BASE_URL.trimEnd('/')
-                  if (!baseUrl.startsWith("http") || base
+              implementation("androidx.core:core-ktx:1
