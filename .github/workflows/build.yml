@@ -1394,6 +1394,7 @@ jobs:
           import android.content.ComponentName
           import android.content.Context
           import android.content.Intent
+          import android.content.SharedPreferences
           import android.content.pm.ApplicationInfo
           import android.content.pm.PackageManager
           import android.graphics.Color
@@ -1418,8 +1419,8 @@ jobs:
           import android.widget.ScrollView
           import android.widget.TextView
           import android.widget.Toast
-          import androidx.appcompat.app.AppCompatActivity
           import androidx.appcompat.app.AlertDialog
+          import androidx.appcompat.app.AppCompatActivity
           import java.time.Duration
           import java.time.LocalDateTime
           import java.time.format.DateTimeFormatter
@@ -1467,6 +1468,16 @@ jobs:
                           triggerBackgroundSync(prefs, null)
                       }
                       uiHandler.postDelayed(this, 3_000L)
+                  }
+              }
+
+              private fun formatActiveRulesSummary(prefs: SharedPreferences): String {
+                  val rules = RuleStorage.loadRules(prefs)
+                  if (rules.isEmpty()) return "Cibles actives : aucune"
+                  return "Cibles actives (${rules.size}) :\n" + rules.joinToString("\n") { r ->
+                      val lim = if (r.expiryDatetime.isBlank()) "sans date" else r.expiryDatetime
+                      val mode = if (r.forceBlock) " [BLOQUE FORCE]" else ""
+                      "• ${r.label} -> $lim$mode"
                   }
               }
 
@@ -2188,7 +2199,7 @@ jobs:
               }
 
               private fun triggerBackgroundSync(
-                  prefs: android.content.SharedPreferences,
+                  prefs: SharedPreferences,
                   statusText: TextView?
               ) {
                   if (isAutoSyncing) return
@@ -2218,7 +2229,7 @@ jobs:
               }
 
               private fun refreshStatusAndPromptTarget(
-                  prefs: android.content.SharedPreferences,
+                  prefs: SharedPreferences,
                   statusText: TextView
               ) {
                   executor.execute {
