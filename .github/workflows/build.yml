@@ -106,8 +106,8 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 6
-                  versionName = "6.0"
+                  versionCode = 7
+                  versionName = "7.0"
               }
 
               compileOptions {
@@ -177,6 +177,9 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
               <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+
+              <uses-feature android:name="android.software.leanback" android:required="false" />
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
               <application
                   android:allowBackup="true"
@@ -252,6 +255,7 @@ jobs:
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
                       </intent-filter>
                   </activity>
               </application>
@@ -1404,7 +1408,6 @@ jobs:
           import android.os.SystemClock
           import android.provider.Settings
           import android.text.Editable
-          import android.text.InputType
           import android.text.TextWatcher
           import android.view.View
           import android.widget.Button
@@ -1415,8 +1418,8 @@ jobs:
           import android.widget.ScrollView
           import android.widget.TextView
           import android.widget.Toast
-          import androidx.appcompat.app.AlertDialog
           import androidx.appcompat.app.AppCompatActivity
+          import androidx.appcompat.app.AlertDialog
           import java.time.Duration
           import java.time.LocalDateTime
           import java.time.format.DateTimeFormatter
@@ -1426,8 +1429,8 @@ jobs:
           class MainActivity : AppCompatActivity() {
 
               private companion object {
-                  const val ACCESS_CODE = "5972"
                   const val REQUEST_VPN_CODE = 2041
+                  const val PREF_ADMIN_SKIPPED = "device_admin_skipped_or_unsupported"
               }
 
               private val executor = Executors.newSingleThreadExecutor()
@@ -1445,8 +1448,6 @@ jobs:
               private var permsStatusTextView: TextView? = null
               private var activeRulesSummaryView: TextView? = null
               private var rootContentView: View? = null
-              private var lockDialog: AlertDialog? = null
-              private var isUnlocked: Boolean = false
               private var lastLaunchedStep: String? = null
 
               @Volatile private var isAutoSyncing: Boolean = false
@@ -1461,7 +1462,7 @@ jobs:
 
               private val autoSyncRunnable = object : Runnable {
                   override fun run() {
-                      if (isUnlocked && !isFinishing) {
+                      if (!isFinishing) {
                           val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
                           triggerBackgroundSync(prefs, null)
                       }
@@ -1527,11 +1528,7 @@ jobs:
                       text = "Autoriser la superposition sur d'autres applis"
                       setOnClickListener {
                           lastLaunchedStep = null
-                          val intent = Intent(
-                              Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                              Uri.parse("package:$packageName")
-                          )
-                          startActivity(intent)
+                          openOverlaySettingsSafe()
                       }
                   }
 
@@ -1547,7 +1544,7 @@ jobs:
                       text = "2. Activer Accessibilite"
                       setOnClickListener {
                           lastLaunchedStep = null
-                          startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                          openAccessibilitySettingsSafe()
                       }
                   }
 
@@ -1565,7 +1562,11 @@ jobs:
                           if (checked) {
                               val prepareIntent = VpnService.prepare(this@MainActivity)
                               if (prepareIntent != null) {
-                                  startActivityForResult(prepareIntent, REQUEST_VPN_CODE)
+                                  try {
+                                      startActivityForResult(prepareIntent, REQUEST_VPN_CODE)
+                                  } catch (_: Exception) {
+                                      Toast.makeText(this@MainActivity, "VPN non supporte sur cet appareil.", Toast.LENGTH_SHORT).show()
+                                  }
                               } else {
                                   prefs.edit().putBoolean("vpn_block_enabled", true).apply()
                                   val updated = RuleStorage.loadRules(prefs).map { it.copy(vpnBlockEnabled = true) }
@@ -1898,42 +1899,35 @@ jobs:
 
                   val scrollView = ScrollView(this).apply {
                       addView(container)
-                      visibility = View.INVISIBLE
+                      visibility = View.VISIBLE
                   }
                   rootContentView = scrollView
                   setContentView(scrollView)
 
                   updatePermissionsLabel(permsStatusText)
-                  showPinLockDialog()
+                  enforceSequentialPermissionsWithoutDashboard()
               }
 
-              private fun formatActiveRulesSummary(prefs: android.content.SharedPreferences): String {
-                  val rules = RuleStorage.loadRules(prefs)
-                  if (rules.isEmpty()) return "Cibles actives : aucune"
-                  return "Cibles actives (${rules.size}) :\n" + rules.joinToString("\n") { r ->
-                      val lim = if (r.expiryDatetime.isBlank()) "sans date" else r.expiryDatetime
-                      val mode = if (r.forceBlock) " [BLOQUE FORCE]" else ""
-                      "• ${r.label} -> $lim$mode"
-                  }
+              private fun isAdminSatisfied(): Boolean {
+                  if (dpm.isAdminActive(adminComponent)) return true
+                  val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                  return prefs.getBoolean(PREF_ADMIN_SKIPPED, false)
               }
 
               private fun allRequiredPermissionsGranted(): Boolean {
                   return hasUsageStatsPermission() &&
                       Settings.canDrawOverlays(this) &&
-                      dpm.isAdminActive(adminComponent) &&
+                      isAdminSatisfied() &&
                       isAccessibilityServiceEnabled()
               }
 
               private fun enforceSequentialPermissionsWithoutDashboard(): Boolean {
-                  if (!isUnlocked || isFinishing) {
-                      rootContentView?.visibility = View.INVISIBLE
-                      return false
-                  }
+                  if (isFinishing) return false
 
                   val nextMissing = when {
                       !hasUsageStatsPermission() -> "USAGE"
                       !Settings.canDrawOverlays(this) -> "OVERLAY"
-                      !dpm.isAdminActive(adminComponent) -> "ADMIN"
+                      !isAdminSatisfied() -> "ADMIN"
                       !isAccessibilityServiceEnabled() -> "ACCESSIBILITY"
                       else -> null
                   }
@@ -1945,7 +1939,7 @@ jobs:
                       return true
                   }
 
-                  rootContentView?.visibility = View.INVISIBLE
+                  rootContentView?.visibility = View.VISIBLE
 
                   if (lastLaunchedStep == nextMissing) {
                       return false
@@ -1959,7 +1953,11 @@ jobs:
                               "Etape 1/4 : activez AppGuard dans Acces aux donnees d'utilisation.",
                               Toast.LENGTH_LONG
                           ).show()
-                          startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                          try {
+                              startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                          } catch (_: Exception) {
+                              openSettingsFallback()
+                          }
                       }
                       "OVERLAY" -> {
                           Toast.makeText(
@@ -1967,17 +1965,12 @@ jobs:
                               "Etape 2/4 : activez la superposition d'ecran pour AppGuard.",
                               Toast.LENGTH_LONG
                           ).show()
-                          startActivity(
-                              Intent(
-                                  Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                  Uri.parse("package:$packageName")
-                              )
-                          )
+                          openOverlaySettingsSafe()
                       }
                       "ADMIN" -> {
                           Toast.makeText(
                               this,
-                              "Etape 3/4 : activez Administrateur appareil pour AppGuard.",
+                              "Etape 3/4 : activation Administrateur appareil...",
                               Toast.LENGTH_LONG
                           ).show()
                           launchDeviceAdminPrompt()
@@ -1988,22 +1981,97 @@ jobs:
                               "Etape 4/4 : activez AppGuard dans Accessibilite.",
                               Toast.LENGTH_LONG
                           ).show()
-                          startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                          openAccessibilitySettingsSafe()
                       }
                   }
                   return false
               }
 
-              private fun launchDeviceAdminPrompt() {
-                  if (!dpm.isAdminActive(adminComponent)) {
-                      val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
-                          putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
-                          putExtra(
-                              DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                              "Activez cette protection pour empecher la suppression directe d'AppGuard."
+              private fun openOverlaySettingsSafe() {
+                  try {
+                      startActivity(
+                          Intent(
+                              Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                              Uri.parse("package:$packageName")
                           )
+                      )
+                  } catch (_: Exception) {
+                      try {
+                          startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+                      } catch (_: Exception) {
+                          openSettingsFallback()
                       }
+                  }
+              }
+
+              private fun openAccessibilitySettingsSafe() {
+                  try {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  } catch (_: Exception) {
+                      openSettingsFallback()
+                  }
+              }
+
+              private fun openSettingsFallback() {
+                  try {
+                      startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                  } catch (_: Exception) {
+                      try {
+                          startActivity(Intent(Settings.ACTION_SETTINGS))
+                      } catch (_: Exception) {
+                      }
+                  }
+              }
+
+              private fun launchDeviceAdminPrompt() {
+                  if (dpm.isAdminActive(adminComponent)) {
+                      getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                          .edit()
+                          .putBoolean(PREF_ADMIN_SKIPPED, false)
+                          .apply()
+                      return
+                  }
+
+                  val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                      putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
+                      putExtra(
+                          DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                          "Activez cette protection pour empecher la suppression directe d'AppGuard."
+                      )
+                  }
+
+                  val canResolve = intent.resolveActivity(packageManager) != null
+                  if (!canResolve) {
+                      getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                          .edit()
+                          .putBoolean(PREF_ADMIN_SKIPPED, true)
+                          .apply()
+                      Toast.makeText(
+                          this,
+                          "Administrateur appareil non disponible sur cette Box TV : passage a l'etape suivante.",
+                          Toast.LENGTH_LONG
+                      ).show()
+                      lastLaunchedStep = null
+                      permsStatusTextView?.let { updatePermissionsLabel(it) }
+                      enforceSequentialPermissionsWithoutDashboard()
+                      return
+                  }
+
+                  try {
                       startActivity(intent)
+                  } catch (_: Exception) {
+                      getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                          .edit()
+                          .putBoolean(PREF_ADMIN_SKIPPED, true)
+                          .apply()
+                      Toast.makeText(
+                          this,
+                          "Ouverture Admin impossible sur cette Box TV : passage a l'etape suivante.",
+                          Toast.LENGTH_LONG
+                      ).show()
+                      lastLaunchedStep = null
+                      permsStatusTextView?.let { updatePermissionsLabel(it) }
+                      enforceSequentialPermissionsWithoutDashboard()
                   }
               }
 
@@ -2025,16 +2093,11 @@ jobs:
               override fun onResume() {
                   super.onResume()
                   permsStatusTextView?.let { updatePermissionsLabel(it) }
-                  if (!isUnlocked) {
-                      rootContentView?.visibility = View.INVISIBLE
-                      showPinLockDialog()
-                  } else {
-                      enforceSequentialPermissionsWithoutDashboard()
-                      val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-                      activeRulesSummaryView?.text = formatActiveRulesSummary(prefs)
-                      uiHandler.removeCallbacks(autoSyncRunnable)
-                      uiHandler.post(autoSyncRunnable)
-                  }
+                  enforceSequentialPermissionsWithoutDashboard()
+                  val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                  activeRulesSummaryView?.text = formatActiveRulesSummary(prefs)
+                  uiHandler.removeCallbacks(autoSyncRunnable)
+                  uiHandler.post(autoSyncRunnable)
               }
 
               override fun onPause() {
@@ -2045,55 +2108,6 @@ jobs:
               override fun onStop() {
                   super.onStop()
                   uiHandler.removeCallbacks(autoSyncRunnable)
-                  isUnlocked = false
-                  lastLaunchedStep = null
-                  rootContentView?.visibility = View.INVISIBLE
-                  lockDialog?.dismiss()
-                  lockDialog = null
-              }
-
-              private fun showPinLockDialog() {
-                  if (isUnlocked || lockDialog?.isShowing == true || isFinishing) return
-
-                  val pinInput = EditText(this).apply {
-                      hint = "Code d'acces"
-                      inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-                      maxLines = 1
-                  }
-
-                  val dialog = AlertDialog.Builder(this)
-                      .setTitle("Verrouillage AppGuard")
-                      .setMessage("Entrez le code d'acces pour lancer la configuration.")
-                      .setView(pinInput)
-                      .setCancelable(false)
-                      .setPositiveButton("Valider", null)
-                      .setNegativeButton("Quitter") { _, _ -> finish() }
-                      .create()
-
-                  dialog.setOnShowListener {
-                      val positiveBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                      positiveBtn.setOnClickListener {
-                          val code = pinInput.text?.toString()?.trim() ?: ""
-                          if (code == ACCESS_CODE) {
-                              isUnlocked = true
-                              lastLaunchedStep = null
-                              dialog.dismiss()
-                              lockDialog = null
-                              updatePermissionsLabel(permsStatusTextView ?: return@setOnClickListener)
-                              enforceSequentialPermissionsWithoutDashboard()
-                              val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-                              activeRulesSummaryView?.text = formatActiveRulesSummary(prefs)
-                              uiHandler.removeCallbacks(autoSyncRunnable)
-                              uiHandler.post(autoSyncRunnable)
-                          } else {
-                              pinInput.error = "Code incorrect"
-                              pinInput.text?.clear()
-                          }
-                      }
-                  }
-
-                  lockDialog = dialog
-                  dialog.show()
               }
 
               private fun isAccessibilityServiceEnabled(): Boolean {
@@ -2109,10 +2123,15 @@ jobs:
                   val hasUsage = hasUsageStatsPermission()
                   val hasOverlay = Settings.canDrawOverlays(this)
                   val hasAdmin = dpm.isAdminActive(adminComponent)
+                  val adminSkipped = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE).getBoolean(PREF_ADMIN_SKIPPED, false)
                   val hasAcc = isAccessibilityServiceEnabled()
                   val uLabel = if (hasUsage) "OK" else "MANQUANTE"
                   val oLabel = if (hasOverlay) "OK" else "MANQUANTE"
-                  val adLabel = if (hasAdmin) "OK" else "OFF"
+                  val adLabel = when {
+                      hasAdmin -> "OK"
+                      adminSkipped -> "TV/SKIP"
+                      else -> "OFF"
+                  }
                   val acLabel = if (hasAcc) "OK" else "OFF"
                   target.text = "Usage [$uLabel] | Overlay [$oLabel] | Admin [$adLabel] | Acc [$acLabel]"
               }
@@ -2155,7 +2174,10 @@ jobs:
                   }
                   return apps
                       .filter { info: ApplicationInfo ->
-                          info.packageName != packageName && pm.getLaunchIntentForPackage(info.packageName) != null
+                          info.packageName != packageName &&
+                              (pm.getLaunchIntentForPackage(info.packageName) != null ||
+                                  (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP &&
+                                      pm.getLeanbackLaunchIntentForPackage(info.packageName) != null))
                       }
                       .map { info: ApplicationInfo ->
                           val label = pm.getApplicationLabel(info)?.toString() ?: info.packageName
@@ -2163,19 +2185,6 @@ jobs:
                           AppEntry(label, info.packageName, icon)
                       }
                       .sortedBy { it.label.lowercase(Locale.getDefault()) }
-              }
-
-              private fun formatRemaining(remaining: Duration): String {
-                  val totalSec = remaining.seconds.coerceAtLeast(0L)
-                  val days = totalSec / 86_400L
-                  val hours = (totalSec % 86_400L) / 3_600L
-                  val minutes = (totalSec % 3_600L) / 60L
-                  val seconds = totalSec % 60L
-                  return if (days > 0L) {
-                      String.format("%dj %02dh %02dm %02ds", days, hours, minutes, seconds)
-                  } else {
-                      String.format("%02dh %02dm %02ds", hours, minutes, seconds)
-                  }
               }
 
               private fun triggerBackgroundSync(
@@ -2256,6 +2265,9 @@ jobs:
                                       return@setItems
                                   }
                                   val launchIntent = packageManager.getLaunchIntentForPackage(chosen.packageName)
+                                      ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                                          packageManager.getLeanbackLaunchIntentForPackage(chosen.packageName)
+                                      } else null
                                   if (launchIntent != null) {
                                       startActivity(launchIntent)
                                   } else {
@@ -2270,8 +2282,6 @@ jobs:
               override fun onDestroy() {
                   super.onDestroy()
                   uiHandler.removeCallbacks(autoSyncRunnable)
-                  lockDialog?.dismiss()
-                  lockDialog = null
                   executor.shutdownNow()
               }
           }
@@ -2294,8 +2304,8 @@ jobs:
                   applicationId = "com.example.appguardcontrol"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 5
-                  versionName = "5.0"
+                  versionCode = 6
+                  versionName = "6.0"
               }
 
               compileOptions {
