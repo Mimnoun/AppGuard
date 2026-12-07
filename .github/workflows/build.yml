@@ -106,8 +106,8 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 3
-                  versionName = "3.0"
+                  versionCode = 4
+                  versionName = "4.0"
               }
 
               compileOptions {
@@ -266,6 +266,126 @@ jobs:
           }
           EOF
 
+          cat << 'EOF' > app/src/main/java/com/example/appexpiration/TargetRuleModels.kt
+          package com.example.appexpiration
+
+          import android.content.SharedPreferences
+          import org.json.JSONArray
+          import org.json.JSONObject
+
+          data class TargetRule(
+              val packageName: String,
+              val label: String,
+              val expiryDatetime: String,
+              val cloneName: String,
+              val vpnBlockEnabled: Boolean,
+              val forceBlock: Boolean
+          )
+
+          object RuleStorage {
+              fun saveRules(prefs: SharedPreferences, rules: List<TargetRule>) {
+                  val clean = rules
+                      .filter { it.packageName.isNotBlank() }
+                      .distinctBy { it.packageName }
+
+                  val arr = JSONArray()
+                  for (r in clean) {
+                      arr.put(
+                          JSONObject().apply {
+                              put("packageName", r.packageName)
+                              put("label", r.label.ifBlank { r.packageName })
+                              put("expiryDatetime", r.expiryDatetime)
+                              put("cloneName", r.cloneName)
+                              put("vpnBlockEnabled", r.vpnBlockEnabled)
+                              put("forceBlock", r.forceBlock)
+                          }
+                      )
+                  }
+
+                  val first = clean.firstOrNull()
+                  prefs.edit()
+                      .putString("target_rules_json", arr.toString())
+                      .putString("target_package", first?.packageName ?: "")
+                      .putString("target_label", first?.label ?: "")
+                      .putString("expiry_datetime", first?.expiryDatetime ?: "")
+                      .putString("clone_name", first?.cloneName ?: "")
+                      .putBoolean("vpn_block_enabled", clean.any { it.vpnBlockEnabled })
+                      .putBoolean("force_block", first?.forceBlock ?: false)
+                      .apply()
+              }
+
+              fun loadRules(prefs: SharedPreferences): List<TargetRule> {
+                  val rawJson = prefs.getString("target_rules_json", "") ?: ""
+                  if (rawJson.isNotBlank()) {
+                      try {
+                          val arr = JSONArray(rawJson)
+                          val list = mutableListOf<TargetRule>()
+                          for (i in 0 until arr.length()) {
+                              val o = arr.optJSONObject(i) ?: continue
+                              val pkg = o.optString("packageName", "").trim()
+                              if (pkg.isNotBlank()) {
+                                  list.add(
+                                      TargetRule(
+                                          packageName = pkg,
+                                          label = o.optString("label", pkg).ifBlank { pkg },
+                                          expiryDatetime = o.optString("expiryDatetime", ""),
+                                          cloneName = o.optString("cloneName", ""),
+                                          vpnBlockEnabled = o.optBoolean("vpnBlockEnabled", false),
+                                          forceBlock = o.optBoolean("forceBlock", false)
+                                      )
+                                  )
+                              }
+                          }
+                          if (list.isNotEmpty()) return list
+                      } catch (_: Exception) {
+                      }
+                  }
+
+                  val legacyPkg = prefs.getString("target_package", "") ?: ""
+                  if (legacyPkg.isBlank()) return emptyList()
+                  return listOf(
+                      TargetRule(
+                          packageName = legacyPkg,
+                          label = prefs.getString("target_label", legacyPkg)?.ifBlank { legacyPkg } ?: legacyPkg,
+                          expiryDatetime = prefs.getString("expiry_datetime", "") ?: "",
+                          cloneName = prefs.getString("clone_name", "") ?: "",
+                          vpnBlockEnabled = prefs.getBoolean("vpn_block_enabled", false),
+                          forceBlock = prefs.getBoolean("force_block", false)
+                      )
+                  )
+              }
+
+              fun clearRules(prefs: SharedPreferences) {
+                  prefs.edit()
+                      .remove("target_rules_json")
+                      .remove("target_package")
+                      .remove("target_label")
+                      .remove("expiry_datetime")
+                      .remove("clone_name")
+                      .putBoolean("vpn_block_enabled", false)
+                      .putBoolean("force_block", false)
+                      .apply()
+              }
+
+              fun rulesToJsonArray(rules: List<TargetRule>): JSONArray {
+                  val arr = JSONArray()
+                  for (r in rules) {
+                      arr.put(
+                          JSONObject().apply {
+                              put("packageName", r.packageName)
+                              put("label", r.label)
+                              put("expiryDatetime", r.expiryDatetime)
+                              put("cloneName", r.cloneName)
+                              put("vpnBlockEnabled", r.vpnBlockEnabled)
+                              put("forceBlock", r.forceBlock)
+                          }
+                      )
+                  }
+                  return arr
+              }
+          }
+          EOF
+
           cat << 'EOF' > app/src/main/java/com/example/appexpiration/RemoteSyncHelper.kt
           package com.example.appexpiration
 
@@ -330,48 +450,80 @@ jobs:
 
                       if (body.isNotBlank() && body != "null") {
                           val json = JSONObject(body)
-                          val remoteTargetPkg = json.optString("target_package", "")
-                          val remoteTargetLabel = json.optString("target_label", remoteTargetPkg)
-                          val remoteExpiry = json.optString("expiry_datetime", "")
-                          val remoteCloneName = json.optString("clone_name", "")
+                          val remoteClearRule = json.optBoolean("clear_rule", false)
                           val remoteVpn = json.optBoolean("vpn_block_enabled", prefs.getBoolean("vpn_block_enabled", false))
                           val remoteForceBlock = json.optBoolean("force_block", false)
-                          val remoteClearRule = json.optBoolean("clear_rule", false)
+                          val remoteExpiry = json.optString("expiry_datetime", "")
+                          val remoteCloneName = json.optString("clone_name", "")
 
-                          val editor = prefs.edit()
                           if (remoteClearRule) {
-                              editor.remove("target_package")
-                                  .remove("target_label")
-                                  .remove("expiry_datetime")
-                                  .remove("clone_name")
-                                  .putBoolean("force_block", false)
+                              RuleStorage.clearRules(prefs)
                           } else {
-                              if (remoteTargetPkg.isNotBlank()) {
-                                  editor.putString("target_package", remoteTargetPkg)
-                                  editor.putString("target_label", remoteTargetLabel.ifBlank { remoteTargetPkg })
+                              val parsedRules = mutableListOf<TargetRule>()
+                              val rulesArr = json.optJSONArray("target_rules")
+                              if (rulesArr != null) {
+                                  for (i in 0 until rulesArr.length()) {
+                                      val item = rulesArr.optJSONObject(i) ?: continue
+                                      val pkg = item.optString("packageName", "").trim()
+                                      if (pkg.isNotBlank() && pkg != context.packageName) {
+                                          parsedRules.add(
+                                              TargetRule(
+                                                  packageName = pkg,
+                                                  label = item.optString("label", pkg).ifBlank { pkg },
+                                                  expiryDatetime = item.optString("expiryDatetime", remoteExpiry),
+                                                  cloneName = item.optString("cloneName", remoteCloneName),
+                                                  vpnBlockEnabled = item.optBoolean("vpnBlockEnabled", remoteVpn),
+                                                  forceBlock = item.optBoolean("forceBlock", remoteForceBlock)
+                                              )
+                                          )
+                                      }
+                                  }
                               }
-                              if (remoteExpiry.isNotBlank()) {
-                                  editor.putString("expiry_datetime", remoteExpiry)
+
+                              if (parsedRules.isEmpty()) {
+                                  val remoteTargetPkg = json.optString("target_package", "")
+                                  val remoteTargetLabel = json.optString("target_label", remoteTargetPkg)
+                                  if (remoteTargetPkg.isNotBlank() && remoteTargetPkg != context.packageName) {
+                                      val pkgs = remoteTargetPkg.split(',', ';')
+                                          .map { it.trim() }
+                                          .filter { it.isNotBlank() && it != context.packageName }
+                                      for (pkg in pkgs) {
+                                          parsedRules.add(
+                                              TargetRule(
+                                                  packageName = pkg,
+                                                  label = if (pkgs.size == 1) remoteTargetLabel.ifBlank { pkg } else pkg,
+                                                  expiryDatetime = remoteExpiry,
+                                                  cloneName = remoteCloneName,
+                                                  vpnBlockEnabled = remoteVpn,
+                                                  forceBlock = remoteForceBlock
+                                              )
+                                          )
+                                      }
+                                  }
                               }
-                              if (remoteCloneName.isNotBlank()) {
-                                  editor.putString("clone_name", remoteCloneName)
+
+                              if (parsedRules.isNotEmpty()) {
+                                  RuleStorage.saveRules(prefs, parsedRules)
+                              } else {
+                                  prefs.edit().putBoolean("vpn_block_enabled", remoteVpn).apply()
                               }
-                              editor.putBoolean("vpn_block_enabled", remoteVpn)
-                              editor.putBoolean("force_block", remoteForceBlock)
                           }
-                          editor.apply()
                       }
+
+                      val currentRules = RuleStorage.loadRules(prefs)
+                      val firstRule = currentRules.firstOrNull()
 
                       val statusPayload = JSONObject().apply {
                           put("device_id", deviceId)
                           put("device_name", prefs.getString("device_alias", "${Build.MANUFACTURER} ${Build.MODEL}"))
                           put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
-                          put("target_package", prefs.getString("target_package", ""))
-                          put("target_label", prefs.getString("target_label", ""))
-                          put("clone_name", prefs.getString("clone_name", ""))
-                          put("expiry_datetime", prefs.getString("expiry_datetime", ""))
-                          put("vpn_block_enabled", prefs.getBoolean("vpn_block_enabled", false))
-                          put("force_block", prefs.getBoolean("force_block", false))
+                          put("target_rules", RuleStorage.rulesToJsonArray(currentRules))
+                          put("target_package", firstRule?.packageName ?: "")
+                          put("target_label", firstRule?.label ?: "")
+                          put("clone_name", firstRule?.cloneName ?: "")
+                          put("expiry_datetime", firstRule?.expiryDatetime ?: "")
+                          put("vpn_block_enabled", currentRules.any { it.vpnBlockEnabled } || prefs.getBoolean("vpn_block_enabled", false))
+                          put("force_block", firstRule?.forceBlock ?: false)
                           put("clear_rule", false)
                           put("last_seen", (serverTime ?: LocalDateTime.now()).format(formatter))
                           put("installed_apps", collectInstalledAppsJson(context))
@@ -696,39 +848,47 @@ jobs:
                   }
 
                   val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-                  val vpnEnabled = prefs.getBoolean("vpn_block_enabled", false)
-                  val targetPkg = prefs.getString("target_package", "") ?: ""
-                  val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
-                  val forceBlock = prefs.getBoolean("force_block", false)
+                  val rules = RuleStorage.loadRules(prefs)
+                  val now = LocalDateTime.now()
 
-                  val isExpired = forceBlock || try {
-                      val limit = LocalDateTime.parse(expiryStr, formatter)
-                      !LocalDateTime.now().isBefore(limit)
-                  } catch (_: Exception) {
-                      false
-                  }
+                  val expiredDisallowedPkgs = rules.filter { rule ->
+                      if (!rule.vpnBlockEnabled || rule.packageName.isBlank() || rule.packageName == packageName) {
+                          return@filter false
+                      }
+                      val isExpired = rule.forceBlock || try {
+                          if (rule.expiryDatetime.isBlank()) false else {
+                              val limit = LocalDateTime.parse(rule.expiryDatetime, formatter)
+                              !now.isBefore(limit)
+                          }
+                      } catch (_: Exception) {
+                          false
+                      }
+                      isExpired
+                  }.map { it.packageName }.distinct()
 
-                  if (!vpnEnabled || !isExpired || targetPkg.isBlank() || targetPkg == packageName) {
+                  if (expiredDisallowedPkgs.isEmpty()) {
                       closeVpn()
                       stopSelf()
                       return START_NOT_STICKY
                   }
 
-                  setupDisallowedVpn(targetPkg)
+                  setupDisallowedVpn(expiredDisallowedPkgs)
                   return START_STICKY
               }
 
-              private fun setupDisallowedVpn(targetPkg: String) {
-                  if (vpnInterface != null) return
+              private fun setupDisallowedVpn(targetPkgs: List<String>) {
+                  closeVpn()
                   try {
                       val builder = Builder()
                           .setSession("AppGuardNetworkGuard")
                           .addAddress("10.255.254.1", 32)
                           .addRoute("0.0.0.0", 0)
                           .setMtu(1400)
-                      try {
-                          builder.addDisallowedApplication(targetPkg)
-                      } catch (_: Exception) {
+                      for (pkg in targetPkgs) {
+                          try {
+                              builder.addDisallowedApplication(pkg)
+                          } catch (_: Exception) {
+                          }
                       }
                       vpnInterface = builder.establish()
                   } catch (_: Exception) {
@@ -897,12 +1057,23 @@ jobs:
                   }
               }
 
-              private fun syncVpnStateIfNeeded(prefs: android.content.SharedPreferences, isExpired: Boolean) {
-                  val vpnEnabled = prefs.getBoolean("vpn_block_enabled", false)
-                  if (!vpnEnabled) return
+              private fun syncVpnStateIfNeeded(rules: List<TargetRule>, effectiveNow: LocalDateTime) {
+                  val hasAnyVpn = rules.any { it.vpnBlockEnabled }
+                  if (!hasAnyVpn) return
+                  val hasExpiredVpnRule = rules.any { rule ->
+                      if (!rule.vpnBlockEnabled || rule.packageName.isBlank() || rule.packageName == packageName) return@any false
+                      rule.forceBlock || try {
+                          if (rule.expiryDatetime.isBlank()) false else {
+                              val limit = LocalDateTime.parse(rule.expiryDatetime, formatter)
+                              !effectiveNow.isBefore(limit)
+                          }
+                      } catch (_: Exception) {
+                          false
+                      }
+                  }
                   try {
                       val intent = Intent(this, AppGuardBlockVpnService::class.java).apply {
-                          if (!isExpired) action = "STOP_VPN"
+                          if (!hasExpiredVpnRule) action = "STOP_VPN"
                       }
                       startService(intent)
                   } catch (_: Exception) {
@@ -913,13 +1084,13 @@ jobs:
                   syncRemoteAsync(force = false)
 
                   val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-                  val targetPkg = prefs.getString("target_package", "") ?: ""
-                  val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
-                  val targetLabel = prefs.getString("target_label", targetPkg) ?: targetPkg
-                  val cloneName = prefs.getString("clone_name", "Copie") ?: "Copie"
-                  val forceBlock = prefs.getBoolean("force_block", false)
+                  val rules = RuleStorage.loadRules(prefs).filter {
+                      it.packageName.isNotBlank() &&
+                          it.packageName != packageName &&
+                          (it.expiryDatetime.isNotBlank() || it.forceBlock)
+                  }
 
-                  if (targetPkg.isBlank() || (expiryStr.isBlank() && !forceBlock) || targetPkg == packageName) {
+                  if (rules.isEmpty()) {
                       resetCountdownSession()
                       removeOverlay()
                       removeCountdownBadge()
@@ -927,17 +1098,13 @@ jobs:
                   }
 
                   val effectiveNow = getEffectiveNow()
-                  val limit = try {
-                      if (expiryStr.isNotBlank()) LocalDateTime.parse(expiryStr, formatter) else effectiveNow
-                  } catch (_: Exception) {
-                      return
-                  }
-                  val isExpired = forceBlock || !effectiveNow.isBefore(limit)
-                  syncVpnStateIfNeeded(prefs, isExpired)
+                  syncVpnStateIfNeeded(rules, effectiveNow)
 
                   val foregroundPkg = getCurrentForegroundPackage() ?: return
+                  val matchedRule = rules.find { it.packageName == foregroundPkg }
+
                   if (foregroundPkg != lastSeenForegroundPkg) {
-                      if (foregroundPkg == targetPkg) {
+                      if (matchedRule != null) {
                           countdownShownForSession = true
                           countdownVisibleUntilElapsedMs = SystemClock.elapsedRealtime() + 8_000L
                       } else {
@@ -946,40 +1113,44 @@ jobs:
                       lastSeenForegroundPkg = foregroundPkg
                   }
 
-                  if (foregroundPkg == packageName) {
+                  if (foregroundPkg == packageName || matchedRule == null) {
                       removeOverlay()
                       removeCountdownBadge()
                       return
                   }
 
-                  if (foregroundPkg == targetPkg) {
-                      if (isExpired) {
-                          resetCountdownSession()
-                          removeCountdownBadge()
-                          val detailMsg = if (forceBlock) {
-                              "Acces bloque a distance par l'administrateur ($cloneName)."
-                          } else {
-                              "Limite atteinte le ${limit.format(formatter)} ($cloneName)."
-                          }
-                          showBlockOverlay(
-                              title = "\"$targetLabel\" expire",
-                              details = detailMsg
-                          )
+                  val limit = try {
+                      if (matchedRule.expiryDatetime.isNotBlank()) LocalDateTime.parse(matchedRule.expiryDatetime, formatter) else effectiveNow
+                  } catch (_: Exception) {
+                      return
+                  }
+                  val isExpired = matchedRule.forceBlock || !effectiveNow.isBefore(limit)
+                  val targetLabel = matchedRule.label.ifBlank { matchedRule.packageName }
+                  val cloneName = matchedRule.cloneName.ifBlank { "Copie" }
+
+                  if (isExpired) {
+                      resetCountdownSession()
+                      removeCountdownBadge()
+                      val detailMsg = if (matchedRule.forceBlock) {
+                          "Acces bloque a distance par l'administrateur ($cloneName)."
                       } else {
-                          removeOverlay()
-                          val nowElapsed = SystemClock.elapsedRealtime()
-                          if (countdownShownForSession && nowElapsed <= countdownVisibleUntilElapsedMs) {
-                              val remaining = Duration.between(effectiveNow, limit)
-                              showOrUpdateCountdownBadge(
-                                  label = formatRemaining(remaining)
-                              )
-                          } else {
-                              removeCountdownBadge()
-                          }
+                          "Limite atteinte le ${limit.format(formatter)} ($cloneName)."
                       }
+                      showBlockOverlay(
+                          title = "\"$targetLabel\" expire",
+                          details = detailMsg
+                      )
                   } else {
                       removeOverlay()
-                      removeCountdownBadge()
+                      val nowElapsed = SystemClock.elapsedRealtime()
+                      if (countdownShownForSession && nowElapsed <= countdownVisibleUntilElapsedMs) {
+                          val remaining = Duration.between(effectiveNow, limit)
+                          showOrUpdateCountdownBadge(
+                              label = "$targetLabel : ${formatRemaining(remaining)}"
+                          )
+                      } else {
+                          removeCountdownBadge()
+                      }
                   }
               }
 
@@ -1246,7 +1417,7 @@ jobs:
                   val icon: Drawable
               )
 
-              private var selectedApp: AppEntry? = null
+              private val selectedPackages = linkedSetOf<String>()
               private var chosenDateTime: LocalDateTime = LocalDateTime.now().plusHours(2)
               private var permsStatusTextView: TextView? = null
               private var rootContentView: View? = null
@@ -1268,16 +1439,28 @@ jobs:
                   val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
                   val deviceId = RemoteSyncHelper.getOrCreateDeviceId(this)
                   val savedAlias = prefs.getString("device_alias", "${Build.MANUFACTURER} ${Build.MODEL}") ?: "${Build.MANUFACTURER} ${Build.MODEL}"
-                  val savedExpiry = prefs.getString("expiry_datetime", "") ?: ""
-                  val savedTargetPkg = prefs.getString("target_package", "") ?: ""
-                  val savedCloneName = prefs.getString("clone_name", "") ?: ""
-                  val savedVpnEnabled = prefs.getBoolean("vpn_block_enabled", false)
+                  val savedRules = RuleStorage.loadRules(prefs)
+                  val savedCloneName = savedRules.firstOrNull()?.cloneName ?: (prefs.getString("clone_name", "") ?: "")
+                  val savedVpnEnabled = savedRules.any { it.vpnBlockEnabled } || prefs.getBoolean("vpn_block_enabled", false)
 
-                  if (savedExpiry.isNotBlank()) {
+                  val firstExpiry = savedRules.firstOrNull()?.expiryDatetime ?: (prefs.getString("expiry_datetime", "") ?: "")
+                  if (firstExpiry.isNotBlank()) {
                       try {
-                          chosenDateTime = LocalDateTime.parse(savedExpiry, formatter)
+                          chosenDateTime = LocalDateTime.parse(firstExpiry, formatter)
                       } catch (_: Exception) {
                       }
+                  }
+
+                  val allApps = loadInstalledApps()
+                  val validPkgs = allApps.map { it.packageName }.toSet()
+                  selectedPackages.clear()
+                  for (r in savedRules) {
+                      if (r.packageName in validPkgs) {
+                          selectedPackages.add(r.packageName)
+                      }
+                  }
+                  if (selectedPackages.isEmpty() && allApps.isNotEmpty()) {
+                      selectedPackages.add(allApps.first().packageName)
                   }
 
                   val deviceIdBanner = TextView(this).apply {
@@ -1375,8 +1558,8 @@ jobs:
                   }
 
                   val cloneNameInput = EditText(this).apply {
-                      hint = "Nom de la copie / version (ex: Copie limitee)"
-                      setText(savedCloneName)
+                      hint = "Nom de la copie / regle (ex: Pack limite)"
+                      setText(savedCloneName.ifBlank { "Pack limite" })
                   }
 
                   val dateTimeDisplay = TextView(this).apply {
@@ -1394,26 +1577,19 @@ jobs:
                   }
 
                   val createBtn = Button(this).apply {
-                      text = "Enregistrer et synchroniser"
+                      text = "Enregistrer et synchroniser les cibles"
+                  }
+
+                  val clearAllBtn = Button(this).apply {
+                      text = "Lever toutes les restrictions"
                   }
 
                   val launchBtn = Button(this).apply {
-                      text = "Ouvrir / Tester l'application choisie"
-                  }
-
-                  val allApps = loadInstalledApps()
-                  if (savedTargetPkg.isNotBlank()) {
-                      selectedApp = allApps.find { it.packageName == savedTargetPkg }
-                  }
-                  if (selectedApp == null && allApps.isNotEmpty()) {
-                      selectedApp = allApps.first()
-                  }
-                  if (cloneNameInput.text.isNullOrBlank() && selectedApp != null) {
-                      cloneNameInput.setText("${selectedApp!!.label} (Limite)")
+                      text = "Ouvrir / Tester la premiere application cible"
                   }
 
                   val selectedSummary = TextView(this).apply {
-                      text = selectedApp?.let { "Application cible : ${it.label} (${it.packageName})" } ?: "Aucune application trouvee"
+                      text = formatSelectionSummary(allApps, selectedPackages)
                       setPadding(0, 8, 0, 12)
                   }
 
@@ -1450,11 +1626,24 @@ jobs:
                       }
 
                       for (item in filtered) {
+                          val isChecked = item.packageName in selectedPackages
                           val row = LinearLayout(this@MainActivity).apply {
                               orientation = LinearLayout.HORIZONTAL
-                              setPadding(16, 16, 16, 16)
-                              val isSelected = selectedApp?.packageName == item.packageName
-                              setBackgroundColor(if (isSelected) Color.parseColor("#263A82F6") else Color.TRANSPARENT)
+                              setPadding(16, 14, 16, 14)
+                              setBackgroundColor(if (isChecked) Color.parseColor("#263A82F6") else Color.TRANSPARENT)
+                          }
+
+                          val checkBox = CheckBox(this@MainActivity).apply {
+                              this.isChecked = isChecked
+                              setOnClickListener {
+                                  if (this.isChecked) {
+                                      selectedPackages.add(item.packageName)
+                                  } else {
+                                      selectedPackages.remove(item.packageName)
+                                  }
+                                  selectedSummary.text = formatSelectionSummary(allApps, selectedPackages)
+                                  renderAppRows(searchInput.text?.toString() ?: "")
+                              }
                           }
 
                           val iconView = ImageView(this@MainActivity).apply {
@@ -1464,7 +1653,7 @@ jobs:
 
                           val textCol = LinearLayout(this@MainActivity).apply {
                               orientation = LinearLayout.VERTICAL
-                              setPadding(24, 0, 0, 0)
+                              setPadding(20, 0, 0, 0)
                           }
 
                           val titleView = TextView(this@MainActivity).apply {
@@ -1479,13 +1668,17 @@ jobs:
 
                           textCol.addView(titleView)
                           textCol.addView(pkgView)
+                          row.addView(checkBox)
                           row.addView(iconView)
                           row.addView(textCol)
 
                           row.setOnClickListener {
-                              selectedApp = item
-                              cloneNameInput.setText("${item.label} (Limite)")
-                              selectedSummary.text = "Application cible : ${item.label} (${item.packageName})"
+                              if (item.packageName in selectedPackages) {
+                                  selectedPackages.remove(item.packageName)
+                              } else {
+                                  selectedPackages.add(item.packageName)
+                              }
+                              selectedSummary.text = formatSelectionSummary(allApps, selectedPackages)
                               renderAppRows(searchInput.text?.toString() ?: "")
                           }
 
@@ -1537,46 +1730,61 @@ jobs:
                   syncNowBtn.setOnClickListener {
                       val newAlias = aliasInput.text.toString().trim().ifEmpty { "${Build.MANUFACTURER} ${Build.MODEL}" }
                       prefs.edit().putString("device_alias", newAlias).apply()
-                      refreshStatus(prefs, statusText, openTargetIfValid = false)
+                      refreshStatus(prefs, allApps, statusText, openFirstTargetIfValid = false)
                   }
 
                   createBtn.setOnClickListener {
-                      val app = selectedApp
-                      if (app == null) {
-                          Toast.makeText(this, "Veuillez choisir une application dans la liste.", Toast.LENGTH_SHORT).show()
-                          return@setOnClickListener
-                      }
-                      if (app.packageName == packageName) {
-                          Toast.makeText(this, "AppGuard ne peut pas se cibler lui-meme.", Toast.LENGTH_SHORT).show()
+                      val chosenList = allApps.filter { it.packageName in selectedPackages && it.packageName != packageName }
+                      if (chosenList.isEmpty()) {
+                          Toast.makeText(this, "Cochez au moins une application cible.", Toast.LENGTH_SHORT).show()
                           return@setOnClickListener
                       }
 
                       val newAlias = aliasInput.text.toString().trim().ifEmpty { "${Build.MANUFACTURER} ${Build.MODEL}" }
-                      val customName = cloneNameInput.text.toString().trim().ifEmpty { "${app.label} (Limite)" }
+                      val customName = cloneNameInput.text.toString().trim().ifEmpty { "Pack limite" }
                       val formattedLimit = chosenDateTime.format(formatter)
+                      val existingMap = RuleStorage.loadRules(prefs).associateBy { it.packageName }
 
-                      prefs.edit()
-                          .putString("device_alias", newAlias)
-                          .putString("target_package", app.packageName)
-                          .putString("target_label", app.label)
-                          .putString("clone_name", customName)
-                          .putString("expiry_datetime", formattedLimit)
-                          .putBoolean("vpn_block_enabled", vpnCheckbox.isChecked)
-                          .putBoolean("force_block", false)
-                          .apply()
+                      val newRules = chosenList.map { app ->
+                          val prev = existingMap[app.packageName]
+                          TargetRule(
+                              packageName = app.packageName,
+                              label = app.label,
+                              expiryDatetime = formattedLimit,
+                              cloneName = customName,
+                              vpnBlockEnabled = vpnCheckbox.isChecked,
+                              forceBlock = prev?.forceBlock ?: false
+                          )
+                      }
 
+                      prefs.edit().putString("device_alias", newAlias).apply()
+                      RuleStorage.saveRules(prefs, newRules)
                       startMonitorService()
                       updatePermissionsLabel(permsStatusText)
                       Toast.makeText(
                           this,
-                          "Surveillance activee pour ${app.label} jusqu'au $formattedLimit",
+                          "Surveillance activee pour ${newRules.size} application(s) jusqu'au $formattedLimit",
                           Toast.LENGTH_LONG
                       ).show()
-                      refreshStatus(prefs, statusText, openTargetIfValid = false)
+                      refreshStatus(prefs, allApps, statusText, openFirstTargetIfValid = false)
+                  }
+
+                  clearAllBtn.setOnClickListener {
+                      RuleStorage.clearRules(prefs)
+                      selectedPackages.clear()
+                      selectedSummary.text = formatSelectionSummary(allApps, selectedPackages)
+                      renderAppRows(searchInput.text?.toString() ?: "")
+                      try {
+                          startService(Intent(this, AppGuardBlockVpnService::class.java).apply {
+                              action = "STOP_VPN"
+                          })
+                      } catch (_: Exception) {
+                      }
+                      statusText.text = "Toutes les restrictions ont ete levees."
                   }
 
                   launchBtn.setOnClickListener {
-                      refreshStatus(prefs, statusText, openTargetIfValid = true)
+                      refreshStatus(prefs, allApps, statusText, openFirstTargetIfValid = true)
                   }
 
                   val container = LinearLayout(this).apply {
@@ -1593,7 +1801,7 @@ jobs:
                       addView(accessibilityPermBtn)
                       addView(vpnCheckbox)
                       addView(TextView(this@MainActivity).apply {
-                          text = "1. Choisir une application cible (nom & logo) :"
+                          text = "1. Choisir une ou plusieurs applications cible :"
                           textSize = 16f
                           setPadding(0, 16, 0, 8)
                       })
@@ -1601,7 +1809,7 @@ jobs:
                       addView(searchInput)
                       addView(appListContainer)
                       addView(TextView(this@MainActivity).apply {
-                          text = "2. Nom de la copie / regle :"
+                          text = "2. Nom de la regle / copie :"
                           textSize = 15f
                           setPadding(0, 16, 0, 6)
                       })
@@ -1610,6 +1818,7 @@ jobs:
                       addView(pickDateBtn)
                       addView(pickTimeBtn)
                       addView(createBtn)
+                      addView(clearAllBtn)
                       addView(launchBtn)
                       addView(protectedUninstallBtn)
                   }
@@ -1622,13 +1831,20 @@ jobs:
                   setContentView(scrollView)
 
                   updatePermissionsLabel(permsStatusText)
-                  if (savedExpiry.isNotBlank() && savedTargetPkg.isNotBlank()) {
-                      statusText.text = "Surveillance active sur $savedTargetPkg (limite : $savedExpiry)."
+                  if (savedRules.isNotEmpty()) {
+                      statusText.text = "Surveillance active sur ${savedRules.size} application(s)."
                   } else {
                       statusText.text = "Connecte sous $deviceId : pret a recevoir les ordres d'AppGuardControl."
                   }
 
                   showPinLockDialog()
+              }
+
+              private fun formatSelectionSummary(allApps: List<AppEntry>, selected: Set<String>): String {
+                  if (selected.isEmpty()) return "Applications cible : aucune selectionnee"
+                  val map = allApps.associateBy { it.packageName }
+                  val names = selected.map { pkg -> map[pkg]?.label ?: pkg }
+                  return "Applications cible (${names.size}) : ${names.joinToString(", ")}"
               }
 
               private fun allRequiredPermissionsGranted(): Boolean {
@@ -1880,21 +2096,17 @@ jobs:
 
               private fun refreshStatus(
                   prefs: android.content.SharedPreferences,
+                  allApps: List<AppEntry>,
                   statusText: TextView,
-                  openTargetIfValid: Boolean
+                  openFirstTargetIfValid: Boolean
               ) {
                   statusText.text = "Synchronisation avec le serveur..."
                   executor.execute {
                       val fetchedAtElapsed = SystemClock.elapsedRealtime()
                       val serverNow = RemoteSyncHelper.syncWithServer(this)
                       runOnUiThread {
-                          val expiryStr = prefs.getString("expiry_datetime", "") ?: ""
-                          val targetPkg = prefs.getString("target_package", "") ?: ""
-                          val targetLabel = prefs.getString("target_label", targetPkg) ?: targetPkg
-                          val cloneName = prefs.getString("clone_name", "Copie") ?: "Copie"
-                          val forceBlock = prefs.getBoolean("force_block", false)
-
-                          if (targetPkg.isBlank() || (expiryStr.isBlank() && !forceBlock)) {
+                          val rules = RuleStorage.loadRules(prefs)
+                          if (rules.isEmpty()) {
                               statusText.text = "Aucune regle active (en attente d'AppGuardControl)."
                               return@runOnUiThread
                           }
@@ -1905,34 +2117,41 @@ jobs:
                           } else {
                               LocalDateTime.now()
                           }
-                          val limit = try {
-                              if (expiryStr.isNotBlank()) LocalDateTime.parse(expiryStr, formatter) else effectiveNow
-                          } catch (_: Exception) {
-                              statusText.text = "Format date/heure invalide."
-                              return@runOnUiThread
-                          }
 
-                          val isExpired = forceBlock || !effectiveNow.isBefore(limit)
-                          val etatLabel = if (isExpired) "EXPIREE (BLOQUEE)" else "ACTIVE (${formatRemaining(Duration.between(effectiveNow, limit))})"
-                          val sourceHeure = if (serverNow != null) "Serveur" else "Appareil"
-                          statusText.text = "$sourceHeure : ${effectiveNow.format(formatter)} | $targetLabel : $etatLabel (limite : ${limit.format(formatter)})"
-
-                          if (isExpired) {
-                              if (openTargetIfValid) {
-                                  showTargetBlockedDialog(
-                                      "\"$targetLabel\" expiree et bloquee",
-                                      "L'application cible \"$targetLabel\" ($cloneName) est bloquee."
-                                  )
+                          val summaries = rules.map { rule ->
+                              val limit = try {
+                                  if (rule.expiryDatetime.isNotBlank()) LocalDateTime.parse(rule.expiryDatetime, formatter) else effectiveNow
+                              } catch (_: Exception) {
+                                  effectiveNow
                               }
-                              return@runOnUiThread
+                              val expired = rule.forceBlock || (!rule.expiryDatetime.isBlank() && !effectiveNow.isBefore(limit))
+                              val tag = if (expired) "BLOQUEE" else if (rule.expiryDatetime.isBlank()) "ACTIF" else formatRemaining(Duration.between(effectiveNow, limit))
+                              "${rule.label} [$tag]"
                           }
 
-                          if (openTargetIfValid) {
-                              val launchIntent = packageManager.getLaunchIntentForPackage(targetPkg)
+                          val sourceHeure = if (serverNow != null) "Serveur" else "Appareil"
+                          statusText.text = "$sourceHeure : ${effectiveNow.format(formatter)} | ${summaries.joinToString(" | ")}"
+
+                          if (openFirstTargetIfValid) {
+                              val first = rules.first()
+                              val limit = try {
+                                  if (first.expiryDatetime.isNotBlank()) LocalDateTime.parse(first.expiryDatetime, formatter) else effectiveNow
+                              } catch (_: Exception) {
+                                  effectiveNow
+                              }
+                              val isExpired = first.forceBlock || (!first.expiryDatetime.isBlank() && !effectiveNow.isBefore(limit))
+                              if (isExpired) {
+                                  showTargetBlockedDialog(
+                                      "\"${first.label}\" expiree et bloquee",
+                                      "L'application cible \"${first.label}\" (${first.cloneName}) est bloquee."
+                                  )
+                                  return@runOnUiThread
+                              }
+                              val launchIntent = packageManager.getLaunchIntentForPackage(first.packageName)
                               if (launchIntent != null) {
                                   startActivity(launchIntent)
                               } else {
-                                  Toast.makeText(this, "Impossible de lancer l'application cible ($targetLabel).", Toast.LENGTH_SHORT).show()
+                                  Toast.makeText(this, "Impossible de lancer ${first.label}.", Toast.LENGTH_SHORT).show()
                               }
                           }
                       }
@@ -1974,8 +2193,8 @@ jobs:
                   applicationId = "com.example.appguardcontrol"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 2
-                  versionName = "2.0"
+                  versionCode = 3
+                  versionName = "3.0"
               }
 
               compileOptions {
@@ -2055,17 +2274,16 @@ jobs:
           import android.os.SystemClock
           import android.text.InputType
           import android.view.View
-          import android.widget.ArrayAdapter
           import android.widget.Button
           import android.widget.CheckBox
           import android.widget.EditText
           import android.widget.LinearLayout
           import android.widget.ScrollView
-          import android.widget.Spinner
           import android.widget.TextView
           import android.widget.Toast
           import androidx.appcompat.app.AlertDialog
           import androidx.appcompat.app.AppCompatActivity
+          import org.json.JSONArray
           import org.json.JSONObject
           import java.net.HttpURLConnection
           import java.net.URL
@@ -2085,10 +2303,20 @@ jobs:
                   override fun toString(): String = "$label ($packageName)"
               }
 
+              data class RemoteTargetRule(
+                  val packageName: String,
+                  val label: String,
+                  val expiryDatetime: String,
+                  val cloneName: String,
+                  val vpnBlockEnabled: Boolean,
+                  val forceBlock: Boolean
+              )
+
               data class RemoteDevice(
                   val deviceId: String,
                   val deviceName: String,
                   val model: String,
+                  val targetRules: List<RemoteTargetRule>,
                   val targetPackage: String,
                   val targetLabel: String,
                   val cloneName: String,
@@ -2105,6 +2333,7 @@ jobs:
 
               private var devicesList: List<RemoteDevice> = emptyList()
               private var selectedDevice: RemoteDevice? = null
+              private val selectedRemotePackages = linkedSetOf<String>()
               private var chosenDateTime: LocalDateTime = LocalDateTime.now().plusHours(2)
 
               @Volatile private var cachedServerBaseTime: LocalDateTime? = null
@@ -2119,7 +2348,7 @@ jobs:
               private lateinit var statusHeader: TextView
               private lateinit var devicesContainer: LinearLayout
               private lateinit var selectedDeviceTitle: TextView
-              private lateinit var appSpinner: Spinner
+              private lateinit var remoteAppsContainer: LinearLayout
               private lateinit var manualPkgInput: EditText
               private lateinit var cloneNameInput: EditText
               private lateinit var dateTimeLabel: TextView
@@ -2167,14 +2396,16 @@ jobs:
                       setPadding(0, 12, 0, 8)
                   }
 
-                  appSpinner = Spinner(this)
+                  remoteAppsContainer = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                  }
 
                   manualPkgInput = EditText(this).apply {
-                      hint = "Ou saisir un package manuellement (ex: com.whatsapp)"
+                      hint = "Packages supplementaires separes par virgule (ex: com.pkg1, com.pkg2)"
                   }
 
                   cloneNameInput = EditText(this).apply {
-                      hint = "Nom de la regle / copie (ex: Licence 30 jours)"
+                      hint = "Nom de la regle / copie (ex: Pack 30 jours)"
                   }
 
                   dateTimeLabel = TextView(this).apply {
@@ -2224,7 +2455,7 @@ jobs:
                   }
 
                   val sendRuleBtn = Button(this).apply {
-                      text = "Envoyer la date limite a cet appareil"
+                      text = "Envoyer la regle multi-cibles a cet appareil"
                       setOnClickListener { pushRuleToSelectedDevice(clearRule = false) }
                   }
 
@@ -2247,11 +2478,11 @@ jobs:
                       addView(devicesContainer)
                       addView(selectedDeviceTitle)
                       addView(TextView(this@ControlMainActivity).apply {
-                          text = "Application a controler sur cet appareil :"
+                          text = "Applications cible a controler (selection multiple) :"
                           textSize = 14f
                           setPadding(0, 6, 0, 4)
                       })
-                      addView(appSpinner)
+                      addView(remoteAppsContainer)
                       addView(manualPkgInput)
                       addView(cloneNameInput)
                       addView(dateTimeLabel)
@@ -2312,21 +2543,42 @@ jobs:
               }
 
               private fun formatDeviceCountdown(dev: RemoteDevice): String {
-                  if (dev.forceBlock) return "BLOQUE FORCE"
-                  if (dev.targetPackage.isBlank() || dev.expiryDatetime.isBlank()) return "SANS LIMITE"
-                  val limit = try {
-                      LocalDateTime.parse(dev.expiryDatetime, formatter)
-                  } catch (_: Exception) {
-                      return "DATE INVALIDE"
+                  val activeRules = if (dev.targetRules.isNotEmpty()) dev.targetRules else {
+                      if (dev.targetPackage.isBlank()) emptyList() else listOf(
+                          RemoteTargetRule(
+                              packageName = dev.targetPackage,
+                              label = dev.targetLabel.ifBlank { dev.targetPackage },
+                              expiryDatetime = dev.expiryDatetime,
+                              cloneName = dev.cloneName,
+                              vpnBlockEnabled = dev.vpnEnabled,
+                              forceBlock = dev.forceBlock
+                          )
+                      )
                   }
+                  if (activeRules.isEmpty()) return "SANS CIBLE"
                   val now = getEffectiveNow()
-                  if (!now.isBefore(limit)) return "EXPIRE (00h 00m 00s)"
-                  return formatRemaining(Duration.between(now, limit))
+                  return activeRules.joinToString(" | ") { r ->
+                      val state = when {
+                          r.forceBlock -> "BLOQUE FORCE"
+                          r.expiryDatetime.isBlank() -> "SANS LIMITE"
+                          else -> {
+                              val limit = try {
+                                  LocalDateTime.parse(r.expiryDatetime, formatter)
+                              } catch (_: Exception) {
+                                  null
+                              }
+                              if (limit == null) "DATE INVALIDE"
+                              else if (!now.isBefore(limit)) "EXPIRE"
+                              else formatRemaining(Duration.between(now, limit))
+                          }
+                      }
+                      "${r.label}: $state"
+                  }
               }
 
               private fun updateAllDeviceCountdowns() {
                   for (dev in devicesList) {
-                      deviceCountdownViews[dev.deviceId]?.text = "Compte a rebours : ${formatDeviceCountdown(dev)}"
+                      deviceCountdownViews[dev.deviceId]?.text = "Statut cibles : ${formatDeviceCountdown(dev)}"
                   }
               }
 
@@ -2420,11 +2672,34 @@ jobs:
                                           )
                                       }
                                   }
+
+                                  val rules = mutableListOf<RemoteTargetRule>()
+                                  val rulesJson = obj.optJSONArray("target_rules")
+                                  if (rulesJson != null) {
+                                      for (i in 0 until rulesJson.length()) {
+                                          val rObj = rulesJson.optJSONObject(i) ?: continue
+                                          val pkg = rObj.optString("packageName", "").trim()
+                                          if (pkg.isNotBlank()) {
+                                              rules.add(
+                                                  RemoteTargetRule(
+                                                      packageName = pkg,
+                                                      label = rObj.optString("label", pkg).ifBlank { pkg },
+                                                      expiryDatetime = rObj.optString("expiryDatetime", obj.optString("expiry_datetime", "")),
+                                                      cloneName = rObj.optString("cloneName", obj.optString("clone_name", "")),
+                                                      vpnBlockEnabled = rObj.optBoolean("vpnBlockEnabled", obj.optBoolean("vpn_block_enabled", false)),
+                                                      forceBlock = rObj.optBoolean("forceBlock", obj.optBoolean("force_block", false))
+                                                  )
+                                              )
+                                          }
+                                      }
+                                  }
+
                                   parsed.add(
                                       RemoteDevice(
                                           deviceId = id,
                                           deviceName = obj.optString("device_name", id),
                                           model = obj.optString("model", ""),
+                                          targetRules = rules,
                                           targetPackage = obj.optString("target_package", ""),
                                           targetLabel = obj.optString("target_label", ""),
                                           cloneName = obj.optString("clone_name", ""),
@@ -2442,6 +2717,10 @@ jobs:
                               devicesList = parsed
                               statusHeader.text = "${parsed.size} appareil(s) trouve(s)."
                               renderDevicesList()
+                              selectedDevice?.let { currentSel ->
+                                  val updated = parsed.find { it.deviceId == currentSel.deviceId }
+                                  if (updated != null) selectDevice(updated)
+                              }
                           }
                       } catch (e: Exception) {
                           runOnUiThread {
@@ -2481,7 +2760,7 @@ jobs:
                       }
 
                       val countdownTv = TextView(this).apply {
-                          text = "Compte a rebours : ${formatDeviceCountdown(dev)}"
+                          text = "Statut cibles : ${formatDeviceCountdown(dev)}"
                           textSize = 14f
                           setTextColor(Color.parseColor("#10B981"))
                           setPadding(0, 4, 0, 4)
@@ -2489,9 +2768,8 @@ jobs:
                       deviceCountdownViews[dev.deviceId] = countdownTv
 
                       val info = TextView(this).apply {
-                          val cible = if (dev.targetPackage.isBlank()) "Aucune" else "${dev.targetLabel} (${dev.targetPackage})"
                           val lim = if (dev.expiryDatetime.isBlank()) "Non definie" else dev.expiryDatetime
-                          text = "Cible : $cible\nLimite : $lim | Vu : ${dev.lastSeen}"
+                          text = "Limite : $lim | Vu : ${dev.lastSeen}"
                           textSize = 12f
                       }
 
@@ -2525,21 +2803,52 @@ jobs:
                       }
                   }
 
-                  val adapter = ArrayAdapter(
-                      this,
-                      android.R.layout.simple_spinner_dropdown_item,
-                      dev.installedApps
-                  )
-                  appSpinner.adapter = adapter
-                  val idx = dev.installedApps.indexOfFirst { it.packageName == dev.targetPackage }
-                  if (idx >= 0) {
-                      appSpinner.setSelection(idx)
-                      manualPkgInput.setText("")
-                  } else {
-                      manualPkgInput.setText(dev.targetPackage)
+                  selectedRemotePackages.clear()
+                  if (dev.targetRules.isNotEmpty()) {
+                      for (r in dev.targetRules) {
+                          selectedRemotePackages.add(r.packageName)
+                      }
+                  } else if (dev.targetPackage.isNotBlank()) {
+                      dev.targetPackage.split(',', ';')
+                          .map { it.trim() }
+                          .filter { it.isNotBlank() }
+                          .forEach { selectedRemotePackages.add(it) }
                   }
 
+                  val installedSet = dev.installedApps.map { it.packageName }.toSet()
+                  val extraPkgs = selectedRemotePackages.filter { it !in installedSet }
+                  manualPkgInput.setText(extraPkgs.joinToString(", "))
+
+                  renderRemoteAppsCheckboxes(dev)
                   renderDevicesList()
+              }
+
+              private fun renderRemoteAppsCheckboxes(dev: RemoteDevice) {
+                  remoteAppsContainer.removeAllViews()
+                  if (dev.installedApps.isEmpty()) {
+                      remoteAppsContainer.addView(
+                          TextView(this).apply {
+                              text = "Liste d'applications non recue pour cet appareil."
+                              setPadding(8, 8, 8, 8)
+                          }
+                      )
+                      return
+                  }
+
+                  for (app in dev.installedApps) {
+                      val cb = CheckBox(this).apply {
+                          text = "${app.label} (${app.packageName})"
+                          isChecked = app.packageName in selectedRemotePackages
+                          setOnCheckedChangeListener { _, checked ->
+                              if (checked) {
+                                  selectedRemotePackages.add(app.packageName)
+                              } else {
+                                  selectedRemotePackages.remove(app.packageName)
+                              }
+                          }
+                      }
+                      remoteAppsContainer.addView(cb)
+                  }
               }
 
               private fun pushRuleToSelectedDevice(clearRule: Boolean) {
@@ -2550,22 +2859,43 @@ jobs:
                   }
 
                   val baseUrl = ControlConfig.FIREBASE_BASE_URL.trimEnd('/')
-                  val manualPkg = manualPkgInput.text.toString().trim()
-                  val chosenAppItem = appSpinner.selectedItem as? RemoteAppItem
+                  val manualList = manualPkgInput.text.toString()
+                      .split(',', ';', '\n')
+                      .map { it.trim() }
+                      .filter { it.isNotBlank() }
 
-                  val finalPkg = if (manualPkg.isNotBlank()) manualPkg else (chosenAppItem?.packageName ?: "")
-                  val finalLabel = if (manualPkg.isNotBlank()) manualPkg else (chosenAppItem?.label ?: finalPkg)
+                  val allTargetPkgs = (selectedRemotePackages + manualList).distinct()
 
-                  if (!clearRule && finalPkg.isBlank()) {
-                      Toast.makeText(this, "Choisissez ou saisissez une application cible.", Toast.LENGTH_SHORT).show()
+                  if (!clearRule && allTargetPkgs.isEmpty()) {
+                      Toast.makeText(this, "Choisissez ou saisissez au moins une application cible.", Toast.LENGTH_SHORT).show()
                       return
                   }
 
                   val formattedLimit = chosenDateTime.format(formatter)
-                  val customCloneName = cloneNameInput.text.toString().trim().ifEmpty { "$finalLabel (Limite)" }
+                  val customCloneName = cloneNameInput.text.toString().trim().ifEmpty { "Pack limite" }
+                  val labelByPkg = dev.installedApps.associate { it.packageName to it.label }
+
+                  val rulesArr = JSONArray()
+                  for (pkg in allTargetPkgs) {
+                      val lbl = labelByPkg[pkg] ?: pkg
+                      rulesArr.put(
+                          JSONObject().apply {
+                              put("packageName", pkg)
+                              put("label", lbl)
+                              put("expiryDatetime", formattedLimit)
+                              put("cloneName", customCloneName)
+                              put("vpnBlockEnabled", vpnCheck.isChecked)
+                              put("forceBlock", forceBlockCheck.isChecked)
+                          }
+                      )
+                  }
+
+                  val firstPkg = allTargetPkgs.firstOrNull() ?: ""
+                  val firstLabel = labelByPkg[firstPkg] ?: firstPkg
 
                   val patchJson = JSONObject().apply {
                       if (clearRule) {
+                          put("target_rules", JSONArray())
                           put("target_package", "")
                           put("target_label", "")
                           put("expiry_datetime", "")
@@ -2574,8 +2904,9 @@ jobs:
                           put("force_block", false)
                           put("clear_rule", true)
                       } else {
-                          put("target_package", finalPkg)
-                          put("target_label", finalLabel)
+                          put("target_rules", rulesArr)
+                          put("target_package", firstPkg)
+                          put("target_label", firstLabel)
                           put("expiry_datetime", formattedLimit)
                           put("clone_name", customCloneName)
                           put("vpn_block_enabled", vpnCheck.isChecked)
@@ -2604,7 +2935,7 @@ jobs:
                               if (code in 200..299) {
                                   Toast.makeText(
                                       this,
-                                      if (clearRule) "Restrictions levees sur ${dev.deviceName}" else "Regle envoyee a ${dev.deviceName}",
+                                      if (clearRule) "Restrictions levees sur ${dev.deviceName}" else "Regle envoyee (${allTargetPkgs.size} cible(s)) a ${dev.deviceName}",
                                       Toast.LENGTH_LONG
                                   ).show()
                                   loadDevicesFromServer()
