@@ -106,8 +106,8 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 8
-                  versionName = "8.0"
+                  versionCode = 9
+                  versionName = "9.0"
               }
 
               compileOptions {
@@ -758,7 +758,7 @@ jobs:
                   }
 
                   val subtitle = TextView(this).apply {
-                      text = "Entrez le code d'acces pour desinstaller AppGuard"
+                      text = "Authentification requise pour continuer"
                       textSize = 15f
                       setTextColor(Color.LTGRAY)
                       gravity = Gravity.CENTER
@@ -766,7 +766,7 @@ jobs:
                   }
 
                   val pinInput = EditText(this).apply {
-                      hint = "Code d'acces"
+                      hint = "Code de securite"
                       setHintTextColor(Color.GRAY)
                       setTextColor(Color.WHITE)
                       textSize = 20f
@@ -1432,6 +1432,7 @@ jobs:
               private companion object {
                   const val REQUEST_VPN_CODE = 2041
                   const val PREF_ADMIN_SKIPPED = "device_admin_skipped_or_unsupported"
+                  const val PREF_STEP4_VISITED = "step4_app_details_visited"
               }
 
               private val executor = Executors.newSingleThreadExecutor()
@@ -1451,6 +1452,8 @@ jobs:
               private var rootContentView: View? = null
               private var pinDialog: AlertDialog? = null
               private var isInterfaceUnlocked: Boolean = false
+              private var pendingAutoStep: String? = null
+              private var lastTriggeredAutoStep: String? = null
 
               @Volatile private var isAutoSyncing: Boolean = false
 
@@ -1528,30 +1531,42 @@ jobs:
                   }
                   permsStatusTextView = permsStatusText
 
-                  val usagePermBtn = Button(this).apply {
+                  val step1UsageBtn = Button(this).apply {
                       text = "Etape 1 : Acces donnees d'utilisation"
                       setOnClickListener {
+                          lastTriggeredAutoStep = null
                           startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
                       }
                   }
 
-                  val overlayPermBtn = Button(this).apply {
+                  val step2OverlayBtn = Button(this).apply {
                       text = "Etape 2 : Superposition sur d'autres applis"
                       setOnClickListener {
+                          lastTriggeredAutoStep = null
                           openOverlaySettingsSafe()
                       }
                   }
 
-                  val appDetailsPermBtn = Button(this).apply {
-                      text = "Etape 3 : Parametres -> Applications -> AppGuard"
+                  val step3AdminBtn = Button(this).apply {
+                      text = "Etape 3 : Administrateur appareil"
                       setOnClickListener {
+                          lastTriggeredAutoStep = null
+                          launchDeviceAdminPrompt()
+                      }
+                  }
+
+                  val step4AppDetailsBtn = Button(this).apply {
+                      text = "Etape 4 : Parametres -> Applications -> AppGuard"
+                      setOnClickListener {
+                          lastTriggeredAutoStep = null
                           openAppGuardDetailsSettings()
                       }
                   }
 
-                  val accessibilityPermBtn = Button(this).apply {
-                      text = "Etape 4 : Activer Accessibilite"
+                  val step5AccessibilityBtn = Button(this).apply {
+                      text = "Etape 5 : Accessibilite"
                       setOnClickListener {
+                          lastTriggeredAutoStep = null
                           openAccessibilitySettingsSafe()
                       }
                   }
@@ -1876,10 +1891,11 @@ jobs:
                       addView(statusText)
                       addView(activeRulesSummary)
                       addView(permsStatusText)
-                      addView(usagePermBtn)
-                      addView(overlayPermBtn)
-                      addView(appDetailsPermBtn)
-                      addView(accessibilityPermBtn)
+                      addView(step1UsageBtn)
+                      addView(step2OverlayBtn)
+                      addView(step3AdminBtn)
+                      addView(step4AppDetailsBtn)
+                      addView(step5AccessibilityBtn)
                       addView(vpnCheckbox)
                       addView(TextView(this@MainActivity).apply {
                           text = "1. Choisir une application pour definir sa date limite :"
@@ -1914,7 +1930,76 @@ jobs:
 
                   isInterfaceUnlocked = false
                   updatePermissionsLabel(permsStatusText)
-                  showAccessPinDialog()
+                  evaluateAutomaticSteps()
+              }
+
+              private fun isAdminSatisfied(): Boolean {
+                  if (dpm.isAdminActive(adminComponent)) return true
+                  val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                  return prefs.getBoolean(PREF_ADMIN_SKIPPED, false)
+              }
+
+              private fun isStep4Done(): Boolean {
+                  val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                  return prefs.getBoolean(PREF_STEP4_VISITED, false)
+              }
+
+              private fun computeNextMissingStep(): String? {
+                  return when {
+                      !hasUsageStatsPermission() -> "STEP1_USAGE"
+                      !Settings.canDrawOverlays(this) -> "STEP2_OVERLAY"
+                      !isAdminSatisfied() -> "STEP3_ADMIN"
+                      !isStep4Done() -> "STEP4_APP_DETAILS"
+                      !isAccessibilityServiceEnabled() -> "STEP5_ACCESSIBILITY"
+                      else -> null
+                  }
+              }
+
+              private fun evaluateAutomaticSteps() {
+                  if (isFinishing) return
+
+                  if (pendingAutoStep == "STEP4_APP_DETAILS") {
+                      getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                          .edit()
+                          .putBoolean(PREF_STEP4_VISITED, true)
+                          .apply()
+                  }
+                  pendingAutoStep = null
+
+                  val nextStep = computeNextMissingStep()
+                  if (nextStep == null) {
+                      lastTriggeredAutoStep = null
+                      startMonitorService()
+                      if (!isInterfaceUnlocked) {
+                          rootContentView?.visibility = View.INVISIBLE
+                          showAccessPinDialog()
+                      } else {
+                          rootContentView?.visibility = View.VISIBLE
+                      }
+                      return
+                  }
+
+                  rootContentView?.visibility = View.INVISIBLE
+                  if (lastTriggeredAutoStep == nextStep) {
+                      showAccessPinDialog()
+                      return
+                  }
+                  lastTriggeredAutoStep = nextStep
+                  pendingAutoStep = nextStep
+
+                  when (nextStep) {
+                      "STEP1_USAGE" -> {
+                          try {
+                              startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                          } catch (_: Exception) {
+                              openSettingsFallback()
+                          }
+                      }
+                      "STEP2_OVERLAY" -> openOverlaySettingsSafe()
+                      "STEP3_ADMIN" -> launchDeviceAdminPrompt()
+                      "STEP4_APP_DETAILS" -> openAppGuardDetailsSettings()
+                      "STEP5_ACCESSIBILITY" -> openAccessibilitySettingsSafe()
+                  }
               }
 
               private fun showAccessPinDialog() {
@@ -1924,20 +2009,17 @@ jobs:
                   rootContentView?.visibility = View.INVISIBLE
 
                   val pinInput = EditText(this).apply {
-                      hint = "Code d'acces (5972)"
+                      hint = "Code de securite"
                       inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
                       maxLines = 1
                   }
 
                   val dialog = AlertDialog.Builder(this)
                       .setTitle("Acces AppGuard")
-                      .setMessage("Saisissez le code 5972 pour acceder a l'interface AppGuard.")
+                      .setMessage("Saisissez le code de securite pour acceder a l'interface.")
                       .setView(pinInput)
                       .setCancelable(false)
                       .setPositiveButton("Valider", null)
-                      .setNeutralButton("Etape 3 : Parametres Appli") { _, _ ->
-                          openAppGuardDetailsSettings()
-                      }
                       .setNegativeButton("Quitter") { _, _ ->
                           isInterfaceUnlocked = false
                           finish()
@@ -1963,6 +2045,41 @@ jobs:
 
                   pinDialog = dialog
                   dialog.show()
+              }
+
+              private fun launchDeviceAdminPrompt() {
+                  if (dpm.isAdminActive(adminComponent)) {
+                      getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                          .edit()
+                          .putBoolean(PREF_ADMIN_SKIPPED, false)
+                          .apply()
+                      return
+                  }
+
+                  val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                      putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
+                      putExtra(
+                          DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                          "Activation requise pour la protection du dispositif."
+                      )
+                  }
+
+                  if (intent.resolveActivity(packageManager) == null) {
+                      getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                          .edit()
+                          .putBoolean(PREF_ADMIN_SKIPPED, true)
+                          .apply()
+                      return
+                  }
+
+                  try {
+                      startActivity(intent)
+                  } catch (_: Exception) {
+                      getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                          .edit()
+                          .putBoolean(PREF_ADMIN_SKIPPED, true)
+                          .apply()
+                  }
               }
 
               private fun openAppGuardDetailsSettings() {
@@ -2037,16 +2154,13 @@ jobs:
                   val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
                   activeRulesSummaryView?.text = formatActiveRulesSummary(prefs)
 
-                  if (!isInterfaceUnlocked) {
-                      rootContentView?.visibility = View.INVISIBLE
-                      showAccessPinDialog()
-                      return
-                  }
+                  evaluateAutomaticSteps()
 
-                  rootContentView?.visibility = View.VISIBLE
-                  startMonitorService()
-                  uiHandler.removeCallbacks(autoSyncRunnable)
-                  uiHandler.post(autoSyncRunnable)
+                  if (isInterfaceUnlocked) {
+                      rootContentView?.visibility = View.VISIBLE
+                      uiHandler.removeCallbacks(autoSyncRunnable)
+                      uiHandler.post(autoSyncRunnable)
+                  }
               }
 
               override fun onPause() {
@@ -2077,16 +2191,18 @@ jobs:
                   val hasOverlay = Settings.canDrawOverlays(this)
                   val hasAdmin = dpm.isAdminActive(adminComponent)
                   val adminSkipped = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE).getBoolean(PREF_ADMIN_SKIPPED, false)
+                  val hasStep4 = isStep4Done()
                   val hasAcc = isAccessibilityServiceEnabled()
-                  val uLabel = if (hasUsage) "OK" else "MANQUANTE"
-                  val oLabel = if (hasOverlay) "OK" else "MANQUANTE"
+                  val uLabel = if (hasUsage) "OK" else "OFF"
+                  val oLabel = if (hasOverlay) "OK" else "OFF"
                   val adLabel = when {
                       hasAdmin -> "OK"
-                      adminSkipped -> "TV/SKIP"
+                      adminSkipped -> "SKIP"
                       else -> "OFF"
                   }
+                  val s4Label = if (hasStep4) "OK" else "OFF"
                   val acLabel = if (hasAcc) "OK" else "OFF"
-                  target.text = "Usage [$uLabel] | Overlay [$oLabel] | Admin [$adLabel] | Acc [$acLabel]"
+                  target.text = "E1[$uLabel] | E2[$oLabel] | E3[$adLabel] | E4[$s4Label] | E5[$acLabel]"
               }
 
               private fun hasUsageStatsPermission(): Boolean {
