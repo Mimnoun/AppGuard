@@ -106,8 +106,8 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 4
-                  versionName = "4.0"
+                  versionCode = 5
+                  versionName = "5.0"
               }
 
               compileOptions {
@@ -855,7 +855,7 @@ jobs:
                       if (!rule.vpnBlockEnabled || rule.packageName.isBlank() || rule.packageName == packageName) {
                           return@filter false
                       }
-                      val isExpired = rule.forceBlock || try {
+                      rule.forceBlock || try {
                           if (rule.expiryDatetime.isBlank()) false else {
                               val limit = LocalDateTime.parse(rule.expiryDatetime, formatter)
                               !now.isBefore(limit)
@@ -863,7 +863,6 @@ jobs:
                       } catch (_: Exception) {
                           false
                       }
-                      isExpired
                   }.map { it.packageName }.distinct()
 
                   if (expiredDisallowedPkgs.isEmpty()) {
@@ -1106,7 +1105,7 @@ jobs:
                   if (foregroundPkg != lastSeenForegroundPkg) {
                       if (matchedRule != null) {
                           countdownShownForSession = true
-                          countdownVisibleUntilElapsedMs = SystemClock.elapsedRealtime() + 8_000L
+                          countdownVisibleUntilElapsedMs = SystemClock.elapsedRealtime() + 10_000L
                       } else {
                           resetCountdownSession()
                       }
@@ -1119,12 +1118,13 @@ jobs:
                       return
                   }
 
+                  val hasExpiry = matchedRule.expiryDatetime.isNotBlank()
                   val limit = try {
-                      if (matchedRule.expiryDatetime.isNotBlank()) LocalDateTime.parse(matchedRule.expiryDatetime, formatter) else effectiveNow
+                      if (hasExpiry) LocalDateTime.parse(matchedRule.expiryDatetime, formatter) else effectiveNow
                   } catch (_: Exception) {
                       return
                   }
-                  val isExpired = matchedRule.forceBlock || !effectiveNow.isBefore(limit)
+                  val isExpired = matchedRule.forceBlock || (hasExpiry && !effectiveNow.isBefore(limit))
                   val targetLabel = matchedRule.label.ifBlank { matchedRule.packageName }
                   val cloneName = matchedRule.cloneName.ifBlank { "Copie" }
 
@@ -1143,10 +1143,12 @@ jobs:
                   } else {
                       removeOverlay()
                       val nowElapsed = SystemClock.elapsedRealtime()
-                      if (countdownShownForSession && nowElapsed <= countdownVisibleUntilElapsedMs) {
+                      if (countdownShownForSession && nowElapsed <= countdownVisibleUntilElapsedMs && hasExpiry) {
                           val remaining = Duration.between(effectiveNow, limit)
+                          val isWithinOneWeek = remaining <= Duration.ofDays(7)
                           showOrUpdateCountdownBadge(
-                              label = "$targetLabel : ${formatRemaining(remaining)}"
+                              label = "$targetLabel : ${formatRemaining(remaining)}",
+                              urgentRed = isWithinOneWeek
                           )
                       } else {
                           removeCountdownBadge()
@@ -1175,25 +1177,30 @@ jobs:
                   return lastPkg
               }
 
-              private fun showOrUpdateCountdownBadge(label: String) {
+              private fun applyBadgeStyle(tv: TextView, urgentRed: Boolean) {
+                  val bgColor = if (urgentRed) Color.parseColor("#DC2626") else Color.parseColor("#B3111827")
+                  val bg = GradientDrawable().apply {
+                      setColor(bgColor)
+                      cornerRadius = 16f
+                  }
+                  tv.background = bg
+                  tv.setTextColor(Color.WHITE)
+              }
+
+              private fun showOrUpdateCountdownBadge(label: String, urgentRed: Boolean) {
                   if (!Settings.canDrawOverlays(this)) return
 
                   if (countdownBadgeView != null && countdownTextView != null) {
                       countdownTextView?.text = label
+                      countdownTextView?.let { applyBadgeStyle(it, urgentRed) }
                       return
-                  }
-
-                  val bg = GradientDrawable().apply {
-                      setColor(Color.parseColor("#B3111827"))
-                      cornerRadius = 16f
                   }
 
                   val tv = TextView(this).apply {
                       text = label
-                      setTextColor(Color.WHITE)
-                      textSize = 10f
-                      setPadding(14, 6, 14, 6)
-                      background = bg
+                      textSize = 11f
+                      setPadding(16, 8, 16, 8)
+                      applyBadgeStyle(this, urgentRed)
                   }
                   countdownTextView = tv
 
@@ -1585,7 +1592,7 @@ jobs:
                   }
 
                   val launchBtn = Button(this).apply {
-                      text = "Ouvrir / Tester la premiere application cible"
+                      text = "Ouvrir / Tester une application cible"
                   }
 
                   val selectedSummary = TextView(this).apply {
@@ -1730,7 +1737,7 @@ jobs:
                   syncNowBtn.setOnClickListener {
                       val newAlias = aliasInput.text.toString().trim().ifEmpty { "${Build.MANUFACTURER} ${Build.MODEL}" }
                       prefs.edit().putString("device_alias", newAlias).apply()
-                      refreshStatus(prefs, allApps, statusText, openFirstTargetIfValid = false)
+                      refreshStatus(prefs, statusText, promptTargetChoice = false)
                   }
 
                   createBtn.setOnClickListener {
@@ -1766,7 +1773,7 @@ jobs:
                           "Surveillance activee pour ${newRules.size} application(s) jusqu'au $formattedLimit",
                           Toast.LENGTH_LONG
                       ).show()
-                      refreshStatus(prefs, allApps, statusText, openFirstTargetIfValid = false)
+                      refreshStatus(prefs, statusText, promptTargetChoice = false)
                   }
 
                   clearAllBtn.setOnClickListener {
@@ -1784,7 +1791,7 @@ jobs:
                   }
 
                   launchBtn.setOnClickListener {
-                      refreshStatus(prefs, allApps, statusText, openFirstTargetIfValid = true)
+                      refreshStatus(prefs, statusText, promptTargetChoice = true)
                   }
 
                   val container = LinearLayout(this).apply {
@@ -2096,9 +2103,8 @@ jobs:
 
               private fun refreshStatus(
                   prefs: android.content.SharedPreferences,
-                  allApps: List<AppEntry>,
                   statusText: TextView,
-                  openFirstTargetIfValid: Boolean
+                  promptTargetChoice: Boolean
               ) {
                   statusText.text = "Synchronisation avec le serveur..."
                   executor.execute {
@@ -2132,27 +2138,33 @@ jobs:
                           val sourceHeure = if (serverNow != null) "Serveur" else "Appareil"
                           statusText.text = "$sourceHeure : ${effectiveNow.format(formatter)} | ${summaries.joinToString(" | ")}"
 
-                          if (openFirstTargetIfValid) {
-                              val first = rules.first()
-                              val limit = try {
-                                  if (first.expiryDatetime.isNotBlank()) LocalDateTime.parse(first.expiryDatetime, formatter) else effectiveNow
-                              } catch (_: Exception) {
-                                  effectiveNow
-                              }
-                              val isExpired = first.forceBlock || (!first.expiryDatetime.isBlank() && !effectiveNow.isBefore(limit))
-                              if (isExpired) {
-                                  showTargetBlockedDialog(
-                                      "\"${first.label}\" expiree et bloquee",
-                                      "L'application cible \"${first.label}\" (${first.cloneName}) est bloquee."
-                                  )
-                                  return@runOnUiThread
-                              }
-                              val launchIntent = packageManager.getLaunchIntentForPackage(first.packageName)
-                              if (launchIntent != null) {
-                                  startActivity(launchIntent)
-                              } else {
-                                  Toast.makeText(this, "Impossible de lancer ${first.label}.", Toast.LENGTH_SHORT).show()
-                              }
+                          if (promptTargetChoice) {
+                              val labels = rules.map { "${it.label} (${it.packageName})" }.toTypedArray()
+                              AlertDialog.Builder(this)
+                                  .setTitle("Choisir une cible a tester")
+                                  .setItems(labels) { _, which ->
+                                      val chosen = rules[which]
+                                      val limit = try {
+                                          if (chosen.expiryDatetime.isNotBlank()) LocalDateTime.parse(chosen.expiryDatetime, formatter) else effectiveNow
+                                      } catch (_: Exception) {
+                                          effectiveNow
+                                      }
+                                      val isExpired = chosen.forceBlock || (!chosen.expiryDatetime.isBlank() && !effectiveNow.isBefore(limit))
+                                      if (isExpired) {
+                                          showTargetBlockedDialog(
+                                              "\"${chosen.label}\" expiree et bloquee",
+                                              "L'application cible \"${chosen.label}\" (${chosen.cloneName}) est bloquee."
+                                          )
+                                          return@setItems
+                                      }
+                                      val launchIntent = packageManager.getLaunchIntentForPackage(chosen.packageName)
+                                      if (launchIntent != null) {
+                                          startActivity(launchIntent)
+                                      } else {
+                                          Toast.makeText(this, "Impossible de lancer ${chosen.label}.", Toast.LENGTH_SHORT).show()
+                                      }
+                                  }
+                                  .show()
                           }
                       }
                   }
@@ -2193,8 +2205,8 @@ jobs:
                   applicationId = "com.example.appguardcontrol"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 3
-                  versionName = "3.0"
+                  versionCode = 4
+                  versionName = "4.0"
               }
 
               compileOptions {
