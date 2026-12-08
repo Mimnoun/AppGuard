@@ -106,8 +106,8 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 11
-                  versionName = "11.0"
+                  versionCode = 12
+                  versionName = "12.0"
               }
 
               compileOptions {
@@ -155,12 +155,13 @@ jobs:
           cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
           <?xml version="1.0" encoding="utf-8"?>
           <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewClicked|typeViewFocused"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewClicked|typeViewFocused|typeViewSelected"
               android:accessibilityFeedbackType="feedbackGeneric"
-              android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
+              android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews|flagRequestFilterKeyEvents"
               android:canRetrieveWindowContent="true"
-              android:notificationTimeout="20"
-              android:packageNames="com.android.settings,com.android.packageinstaller,com.google.android.packageinstaller,com.samsung.android.packageinstaller,com.miui.securitycenter" />
+              android:canRequestFilterKeyEvents="true"
+              android:notificationTimeout="10"
+              android:packageNames="com.android.settings,com.android.tv.settings,com.google.android.tv.settings,com.android.packageinstaller,com.google.android.packageinstaller,com.android.permissioncontroller,com.google.android.permissioncontroller,com.samsung.android.packageinstaller,com.miui.securitycenter,com.google.android.leanbacklauncher,com.android.launcher3" />
           EOF
 
           cat << 'EOF' > app/src/main/AndroidManifest.xml
@@ -638,10 +639,16 @@ jobs:
 
               private val watchedPackages = setOf(
                   "com.android.settings",
+                  "com.android.tv.settings",
+                  "com.google.android.tv.settings",
                   "com.android.packageinstaller",
                   "com.google.android.packageinstaller",
+                  "com.android.permissioncontroller",
+                  "com.google.android.permissioncontroller",
                   "com.samsung.android.packageinstaller",
-                  "com.miui.securitycenter"
+                  "com.miui.securitycenter",
+                  "com.google.android.leanbacklauncher",
+                  "com.android.launcher3"
               )
 
               private val dangerKeywords = listOf(
@@ -650,36 +657,57 @@ jobs:
                   "forcer l'arret", "force stop",
                   "administrateur", "device admin",
                   "supprimer cette application",
-                  "effacer les donnees", "clear data"
+                  "supprimer", "remove",
+                  "effacer les donnees", "clear data",
+                  "vider le cache", "clear cache",
+                  "accessibilite", "accessibility"
               )
+
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  try {
+                      startForegroundService(Intent(this, BlockMonitorService::class.java))
+                  } catch (_: Exception) {
+                  }
+              }
 
               override fun onAccessibilityEvent(event: AccessibilityEvent?) {
                   if (event == null || UninstallAuthState.isUnlocked()) return
 
                   val pkgName = event.packageName?.toString() ?: return
-                  if (pkgName !in watchedPackages) return
-
                   val now = System.currentTimeMillis()
-                  if (now - lastTriggerTime < 120L) return
+                  if (now - lastTriggerTime < 60L) return
 
                   val className = event.className?.toString().orEmpty()
                   val eventText = event.text?.joinToString(" ")?.lowercase().orEmpty()
                   val ownPackage = applicationContext.packageName.lowercase()
 
-                  if (eventText.contains("appguard") || eventText.contains(ownPackage)) {
-                      triggerPinBlock(now)
+                  val mentionsProtectedApp = eventText.contains("appguard") ||
+                      eventText.contains("offguard") ||
+                      eventText.contains(ownPackage)
+
+                  if (mentionsProtectedApp && (pkgName in watchedPackages || className.contains("Uninstall", ignoreCase = true) || className.contains("Package", ignoreCase = true) || className.contains("Settings", ignoreCase = true))) {
+                      if (dangerKeywords.any { eventText.contains(it) } || className.contains("Uninstall", ignoreCase = true)) {
+                          triggerPinBlock(now)
+                          return
+                      }
+                  }
+
+                  if (pkgName !in watchedPackages && !className.contains("Uninstall", ignoreCase = true)) {
                       return
                   }
 
                   val rootNode = rootInActiveWindow ?: return
                   val isDeviceAdminScreen = className.contains("DeviceAdmin", ignoreCase = true)
+                  val isUninstallScreen = className.contains("Uninstall", ignoreCase = true)
                   val screenText = collectNodeTextFast(rootNode, StringBuilder(), 0).toString().lowercase()
 
-                  val mentionsAppGuard = screenText.contains("appguard") ||
+                  val mentionsApp = screenText.contains("appguard") ||
+                      screenText.contains("offguard") ||
                       screenText.contains(ownPackage)
                   val hasDangerAction = dangerKeywords.any { screenText.contains(it) }
 
-                  if ((mentionsAppGuard && hasDangerAction) || (isDeviceAdminScreen && mentionsAppGuard)) {
+                  if ((mentionsApp && (hasDangerAction || isUninstallScreen)) || (isDeviceAdminScreen && mentionsApp)) {
                       triggerPinBlock(now)
                   }
               }
@@ -703,7 +731,7 @@ jobs:
                   sb: StringBuilder,
                   depth: Int
               ): StringBuilder {
-                  if (node == null || depth > 14) return sb
+                  if (node == null || depth > 16) return sb
                   node.text?.let { sb.append(it).append(' ') }
                   node.contentDescription?.let { sb.append(it).append(' ') }
                   for (i in 0 until node.childCount) {
@@ -2118,8 +2146,6 @@ jobs:
 
               private fun openAppGuardDetailsSettings() {
                   if (isAndroidTvDevice()) {
-                      // Sur Android TV, l'interface simplifiee masque souvent les trois points de la fiche :
-                      // on valide l'etape 4 des l'ouverture pour eviter un blocage d'interface.
                       getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
                           .edit()
                           .putBoolean(PREF_STEP4_VISITED, true)
