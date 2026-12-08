@@ -106,8 +106,8 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 12
-                  versionName = "12.0"
+                  versionCode = 13
+                  versionName = "13.0"
               }
 
               compileOptions {
@@ -160,8 +160,8 @@ jobs:
               android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews|flagRequestFilterKeyEvents"
               android:canRetrieveWindowContent="true"
               android:canRequestFilterKeyEvents="true"
-              android:notificationTimeout="10"
-              android:packageNames="com.android.settings,com.android.tv.settings,com.google.android.tv.settings,com.android.packageinstaller,com.google.android.packageinstaller,com.android.permissioncontroller,com.google.android.permissioncontroller,com.samsung.android.packageinstaller,com.miui.securitycenter,com.google.android.leanbacklauncher,com.android.launcher3" />
+              android:notificationTimeout="5"
+              android:packageNames="com.android.settings,com.android.tv.settings,com.google.android.tv.settings,com.android.packageinstaller,com.google.android.packageinstaller,com.android.permissioncontroller,com.google.android.permissioncontroller,com.samsung.android.packageinstaller,com.miui.securitycenter,com.google.android.leanbacklauncher,com.android.launcher3,com.google.android.apps.tv.launcherx" />
           EOF
 
           cat << 'EOF' > app/src/main/AndroidManifest.xml
@@ -630,12 +630,14 @@ jobs:
 
           import android.accessibilityservice.AccessibilityService
           import android.content.Intent
+          import android.view.KeyEvent
           import android.view.accessibility.AccessibilityEvent
           import android.view.accessibility.AccessibilityNodeInfo
 
           class UninstallGuardService : AccessibilityService() {
 
               private var lastTriggerTime = 0L
+              private var lastFocusedOrSelectedAppGuard = false
 
               private val watchedPackages = setOf(
                   "com.android.settings",
@@ -648,7 +650,8 @@ jobs:
                   "com.samsung.android.packageinstaller",
                   "com.miui.securitycenter",
                   "com.google.android.leanbacklauncher",
-                  "com.android.launcher3"
+                  "com.android.launcher3",
+                  "com.google.android.apps.tv.launcherx"
               )
 
               private val dangerKeywords = listOf(
@@ -671,12 +674,35 @@ jobs:
                   }
               }
 
+              override fun onKeyEvent(event: KeyEvent?): Boolean {
+                  if (event == null || UninstallAuthState.isUnlocked()) return false
+                  if (event.action == KeyEvent.ACTION_DOWN) {
+                      val keyCode = event.keyCode
+                      if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+                          val rootNode = rootInActiveWindow
+                          if (rootNode != null) {
+                              val screenText = collectNodeTextFast(rootNode, StringBuilder(), 0).toString().lowercase()
+                              val ownPackage = applicationContext.packageName.lowercase()
+                              val mentionsApp = screenText.contains("appguard") ||
+                                  screenText.contains("offguard") ||
+                                  screenText.contains(ownPackage)
+                              val hasDangerAction = dangerKeywords.any { screenText.contains(it) }
+                              if ((mentionsApp && hasDangerAction) || lastFocusedOrSelectedAppGuard) {
+                                  triggerPinBlock(System.currentTimeMillis())
+                                  return true
+                              }
+                          }
+                      }
+                  }
+                  return false
+              }
+
               override fun onAccessibilityEvent(event: AccessibilityEvent?) {
                   if (event == null || UninstallAuthState.isUnlocked()) return
 
                   val pkgName = event.packageName?.toString() ?: return
                   val now = System.currentTimeMillis()
-                  if (now - lastTriggerTime < 60L) return
+                  if (now - lastTriggerTime < 15L) return
 
                   val className = event.className?.toString().orEmpty()
                   val eventText = event.text?.joinToString(" ")?.lowercase().orEmpty()
@@ -686,8 +712,18 @@ jobs:
                       eventText.contains("offguard") ||
                       eventText.contains(ownPackage)
 
+                  if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
+                      event.eventType == AccessibilityEvent.TYPE_VIEW_SELECTED
+                  ) {
+                      lastFocusedOrSelectedAppGuard = mentionsProtectedApp ||
+                          dangerKeywords.any { eventText.contains(it) }
+                  }
+
                   if (mentionsProtectedApp && (pkgName in watchedPackages || className.contains("Uninstall", ignoreCase = true) || className.contains("Package", ignoreCase = true) || className.contains("Settings", ignoreCase = true))) {
-                      if (dangerKeywords.any { eventText.contains(it) } || className.contains("Uninstall", ignoreCase = true)) {
+                      if (dangerKeywords.any { eventText.contains(it) } ||
+                          className.contains("Uninstall", ignoreCase = true) ||
+                          event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+                      ) {
                           triggerPinBlock(now)
                           return
                       }
@@ -714,6 +750,7 @@ jobs:
 
               private fun triggerPinBlock(now: Long) {
                   lastTriggerTime = now
+                  lastFocusedOrSelectedAppGuard = false
                   performGlobalAction(GLOBAL_ACTION_HOME)
 
                   val intent = Intent(this, PinUninstallActivity::class.java).apply {
@@ -1595,7 +1632,7 @@ jobs:
                   }
 
                   val step4AppDetailsBtn = Button(this).apply {
-                      text = "Etape 4 : Parametres -> Applications -> AppGuard"
+                      text = "Etape 4 : Fiche AppGuard (Parametres restreints)"
                       isFocusable = true
                       setOnClickListener {
                           lastTriggeredAutoStep = null
@@ -2145,12 +2182,10 @@ jobs:
               }
 
               private fun openAppGuardDetailsSettings() {
-                  if (isAndroidTvDevice()) {
-                      getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-                          .edit()
-                          .putBoolean(PREF_STEP4_VISITED, true)
-                          .apply()
-                  }
+                  getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                      .edit()
+                      .putBoolean(PREF_STEP4_VISITED, true)
+                      .apply()
                   try {
                       val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                           data = Uri.parse("package:$packageName")
