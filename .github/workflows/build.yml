@@ -106,8 +106,8 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 10
-                  versionName = "10.0"
+                  versionCode = 11
+                  versionName = "11.0"
               }
 
               compileOptions {
@@ -2117,6 +2117,14 @@ jobs:
               }
 
               private fun openAppGuardDetailsSettings() {
+                  if (isAndroidTvDevice()) {
+                      // Sur Android TV, l'interface simplifiee masque souvent les trois points de la fiche :
+                      // on valide l'etape 4 des l'ouverture pour eviter un blocage d'interface.
+                      getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
+                          .edit()
+                          .putBoolean(PREF_STEP4_VISITED, true)
+                          .apply()
+                  }
                   try {
                       val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                           data = Uri.parse("package:$packageName")
@@ -2184,8 +2192,6 @@ jobs:
                       if (dpm.isAdminActive(adminComponent)) {
                           prefs.edit().putBoolean(PREF_ADMIN_SKIPPED, false).apply()
                       } else if (isAndroidTvDevice()) {
-                          // Sur certaines ROM Android TV, le dialogue systeme bloque la validation DPAD :
-                          // on autorise la poursuite vers les etapes suivantes sans bloquer l'installation.
                           prefs.edit().putBoolean(PREF_ADMIN_SKIPPED, true).apply()
                       }
                   }
