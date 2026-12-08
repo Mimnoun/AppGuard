@@ -106,8 +106,8 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 9
-                  versionName = "9.0"
+                  versionCode = 10
+                  versionName = "10.0"
               }
 
               compileOptions {
@@ -1431,6 +1431,7 @@ jobs:
 
               private companion object {
                   const val REQUEST_VPN_CODE = 2041
+                  const val REQUEST_DEVICE_ADMIN_CODE = 2042
                   const val PREF_ADMIN_SKIPPED = "device_admin_skipped_or_unsupported"
                   const val PREF_STEP4_VISITED = "step4_app_details_visited"
               }
@@ -1454,6 +1455,7 @@ jobs:
               private var isInterfaceUnlocked: Boolean = false
               private var pendingAutoStep: String? = null
               private var lastTriggeredAutoStep: String? = null
+              private var waitingForDeviceAdminResult: Boolean = false
 
               @Volatile private var isAutoSyncing: Boolean = false
 
@@ -1473,6 +1475,11 @@ jobs:
                       }
                       uiHandler.postDelayed(this, 3_000L)
                   }
+              }
+
+              private fun isAndroidTvDevice(): Boolean {
+                  return packageManager.hasSystemFeature("android.software.leanback") ||
+                      !packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
               }
 
               private fun formatActiveRulesSummary(prefs: SharedPreferences): String {
@@ -1533,6 +1540,7 @@ jobs:
 
                   val step1UsageBtn = Button(this).apply {
                       text = "Etape 1 : Acces donnees d'utilisation"
+                      isFocusable = true
                       setOnClickListener {
                           lastTriggeredAutoStep = null
                           startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
@@ -1541,6 +1549,7 @@ jobs:
 
                   val step2OverlayBtn = Button(this).apply {
                       text = "Etape 2 : Superposition sur d'autres applis"
+                      isFocusable = true
                       setOnClickListener {
                           lastTriggeredAutoStep = null
                           openOverlaySettingsSafe()
@@ -1549,14 +1558,17 @@ jobs:
 
                   val step3AdminBtn = Button(this).apply {
                       text = "Etape 3 : Administrateur appareil"
+                      isFocusable = true
                       setOnClickListener {
                           lastTriggeredAutoStep = null
+                          prefs.edit().putBoolean(PREF_ADMIN_SKIPPED, false).apply()
                           launchDeviceAdminPrompt()
                       }
                   }
 
                   val step4AppDetailsBtn = Button(this).apply {
                       text = "Etape 4 : Parametres -> Applications -> AppGuard"
+                      isFocusable = true
                       setOnClickListener {
                           lastTriggeredAutoStep = null
                           openAppGuardDetailsSettings()
@@ -1565,6 +1577,7 @@ jobs:
 
                   val step5AccessibilityBtn = Button(this).apply {
                       text = "Etape 5 : Accessibilite"
+                      isFocusable = true
                       setOnClickListener {
                           lastTriggeredAutoStep = null
                           openAccessibilitySettingsSafe()
@@ -1573,6 +1586,7 @@ jobs:
 
                   val protectedUninstallBtn = Button(this).apply {
                       text = "Desinstaller AppGuard"
+                      isFocusable = true
                       setOnClickListener {
                           startActivity(Intent(this@MainActivity, PinUninstallActivity::class.java))
                       }
@@ -1701,6 +1715,7 @@ jobs:
                           val existingRule = rulesMap[item.packageName]
                           val row = LinearLayout(this@MainActivity).apply {
                               orientation = LinearLayout.HORIZONTAL
+                              isFocusable = true
                               setPadding(16, 14, 16, 14)
                               setBackgroundColor(
                                   when {
@@ -1956,7 +1971,7 @@ jobs:
               }
 
               private fun evaluateAutomaticSteps() {
-                  if (isFinishing) return
+                  if (isFinishing || waitingForDeviceAdminResult) return
 
                   if (pendingAutoStep == "STEP4_APP_DETAILS") {
                       getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
@@ -2003,7 +2018,7 @@ jobs:
               }
 
               private fun showAccessPinDialog() {
-                  if (isInterfaceUnlocked || isFinishing) return
+                  if (isInterfaceUnlocked || isFinishing || waitingForDeviceAdminResult) return
                   if (pinDialog?.isShowing == true) return
 
                   rootContentView?.visibility = View.INVISIBLE
@@ -2012,6 +2027,8 @@ jobs:
                       hint = "Code de securite"
                       inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
                       maxLines = 1
+                      isFocusable = true
+                      isFocusableInTouchMode = true
                   }
 
                   val dialog = AlertDialog.Builder(this)
@@ -2027,6 +2044,7 @@ jobs:
                       .create()
 
                   dialog.setOnShowListener {
+                      pinInput.requestFocus()
                       dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                           val code = pinInput.text?.toString()?.trim().orEmpty()
                           if (code == UninstallAuthState.UNINSTALL_PIN) {
@@ -2048,11 +2066,10 @@ jobs:
               }
 
               private fun launchDeviceAdminPrompt() {
+                  val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
                   if (dpm.isAdminActive(adminComponent)) {
-                      getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-                          .edit()
-                          .putBoolean(PREF_ADMIN_SKIPPED, false)
-                          .apply()
+                      prefs.edit().putBoolean(PREF_ADMIN_SKIPPED, false).apply()
+                      waitingForDeviceAdminResult = false
                       return
                   }
 
@@ -2060,25 +2077,42 @@ jobs:
                       putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
                       putExtra(
                           DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                          "Activation requise pour la protection du dispositif."
+                          "Utilisez la fleche Bas puis OK sur la telecommande pour activer la protection."
                       )
                   }
 
-                  if (intent.resolveActivity(packageManager) == null) {
-                      getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-                          .edit()
-                          .putBoolean(PREF_ADMIN_SKIPPED, true)
-                          .apply()
-                      return
-                  }
-
                   try {
-                      startActivity(intent)
+                      waitingForDeviceAdminResult = true
+                      @Suppress("DEPRECATION")
+                      startActivityForResult(intent, REQUEST_DEVICE_ADMIN_CODE)
                   } catch (_: Exception) {
-                      getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-                          .edit()
-                          .putBoolean(PREF_ADMIN_SKIPPED, true)
-                          .apply()
+                      waitingForDeviceAdminResult = false
+                      openDeviceAdminSettingsFallback(prefs)
+                  }
+              }
+
+              private fun openDeviceAdminSettingsFallback(prefs: SharedPreferences) {
+                  val tvSettingsIntents = listOf(
+                      Intent().setComponent(
+                          ComponentName(
+                              "com.android.tv.settings",
+                              "com.android.tv.settings.device.apps.specialaccess.SpecialAccessActivity"
+                          )
+                      ),
+                      Intent(Settings.ACTION_SECURITY_SETTINGS)
+                  )
+                  for (candidate in tvSettingsIntents) {
+                      try {
+                          startActivity(candidate)
+                          if (isAndroidTvDevice()) {
+                              prefs.edit().putBoolean(PREF_ADMIN_SKIPPED, true).apply()
+                          }
+                          return
+                      } catch (_: Exception) {
+                      }
+                  }
+                  if (isAndroidTvDevice()) {
+                      prefs.edit().putBoolean(PREF_ADMIN_SKIPPED, true).apply()
                   }
               }
 
@@ -2136,14 +2170,23 @@ jobs:
               @Deprecated("Deprecated in Java")
               override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
                   super.onActivityResult(requestCode, resultCode, data)
+                  val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
                   if (requestCode == REQUEST_VPN_CODE) {
                       val allowed = resultCode == RESULT_OK
-                      val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
                       prefs.edit().putBoolean("vpn_block_enabled", allowed).apply()
                       val updated = RuleStorage.loadRules(prefs).map { it.copy(vpnBlockEnabled = allowed) }
                       if (updated.isNotEmpty()) RuleStorage.saveRules(prefs, updated)
                       if (!allowed) {
                           Toast.makeText(this, "Autorisation VPN refusee.", Toast.LENGTH_SHORT).show()
+                      }
+                  } else if (requestCode == REQUEST_DEVICE_ADMIN_CODE) {
+                      waitingForDeviceAdminResult = false
+                      if (dpm.isAdminActive(adminComponent)) {
+                          prefs.edit().putBoolean(PREF_ADMIN_SKIPPED, false).apply()
+                      } else if (isAndroidTvDevice()) {
+                          // Sur certaines ROM Android TV, le dialogue systeme bloque la validation DPAD :
+                          // on autorise la poursuite vers les etapes suivantes sans bloquer l'installation.
+                          prefs.edit().putBoolean(PREF_ADMIN_SKIPPED, true).apply()
                       }
                   }
               }
@@ -2153,6 +2196,10 @@ jobs:
                   permsStatusTextView?.let { updatePermissionsLabel(it) }
                   val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
                   activeRulesSummaryView?.text = formatActiveRulesSummary(prefs)
+
+                  if (waitingForDeviceAdminResult) {
+                      return
+                  }
 
                   evaluateAutomaticSteps()
 
@@ -2171,10 +2218,12 @@ jobs:
               override fun onStop() {
                   super.onStop()
                   uiHandler.removeCallbacks(autoSyncRunnable)
-                  isInterfaceUnlocked = false
-                  rootContentView?.visibility = View.INVISIBLE
-                  pinDialog?.dismiss()
-                  pinDialog = null
+                  if (!waitingForDeviceAdminResult) {
+                      isInterfaceUnlocked = false
+                      rootContentView?.visibility = View.INVISIBLE
+                      pinDialog?.dismiss()
+                      pinDialog = null
+                  }
               }
 
               private fun isAccessibilityServiceEnabled(): Boolean {
@@ -2197,7 +2246,7 @@ jobs:
                   val oLabel = if (hasOverlay) "OK" else "OFF"
                   val adLabel = when {
                       hasAdmin -> "OK"
-                      adminSkipped -> "SKIP"
+                      adminSkipped -> "TV-SKIP"
                       else -> "OFF"
                   }
                   val s4Label = if (hasStep4) "OK" else "OFF"
