@@ -1,4 +1,4 @@
-Name: Creer AppGuard et AppGuardControl APK
+name: Creer AppGuard et AppGuardControl APK
 
 on:
   push:
