@@ -619,7 +619,7 @@ jobs:
 
           class AppGuardAdminReceiver : DeviceAdminReceiver() {
               override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
-                  return "Validation requise pour desactiver la protection AppGuard."
+                  return "Code 5972 requis pour desactiver la protection AppGuard."
               }
           }
           EOF
@@ -838,7 +838,7 @@ jobs:
                   }
 
                   val subtitle = TextView(this).apply {
-                      text = "Authentification requise pour continuer"
+                      text = "Entrez le code 5972 pour desinstaller"
                       textSize = 15f
                       setTextColor(Color.LTGRAY)
                       gravity = Gravity.CENTER
@@ -846,7 +846,7 @@ jobs:
                   }
 
                   val pinInput = EditText(this).apply {
-                      hint = "Code de securite"
+                      hint = "Code 5972"
                       setHintTextColor(Color.GRAY)
                       setTextColor(Color.WHITE)
                       textSize = 20f
@@ -855,7 +855,7 @@ jobs:
                   }
 
                   val confirmBtn = Button(this).apply {
-                      text = "Valider et desinstaller"
+                      text = "Valider le code 5972"
                       setOnClickListener {
                           val entered = pinInput.text.toString().trim()
                           if (entered == UninstallAuthState.UNINSTALL_PIN) {
@@ -864,7 +864,7 @@ jobs:
                               pinInput.text.clear()
                               Toast.makeText(
                                   this@PinUninstallActivity,
-                                  "Code incorrect",
+                                  "Code incorrect (requis : 5972)",
                                   Toast.LENGTH_SHORT
                               ).show()
                           }
@@ -1698,7 +1698,7 @@ jobs:
                   }
 
                   val protectedUninstallBtn = Button(this).apply {
-                      text = "Desinstaller AppGuard"
+                      text = "Desinstaller AppGuard (Code 5972)"
                       isFocusable = true
                       setOnClickListener {
                           startActivity(Intent(this@MainActivity, PinUninstallActivity::class.java))
@@ -2146,7 +2146,7 @@ jobs:
 
                   val dialog = AlertDialog.Builder(this)
                       .setTitle("Acces AppGuard")
-                      .setMessage("Saisissez le code de securite pour acceder a l'interface.")
+                      .setMessage("Saisissez le code de securite (5972) pour acceder a l'interface.")
                       .setView(pinInput)
                       .setCancelable(false)
                       .setPositiveButton("Valider", null)
@@ -3025,14 +3025,14 @@ jobs:
                   if (isUnlocked || lockDialog?.isShowing == true || isFinishing) return
 
                   val pinInput = EditText(this).apply {
-                      hint = "Code Maitre"
+                      hint = "Code Maitre (5972)"
                       inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
                       maxLines = 1
                   }
 
                   val dialog = AlertDialog.Builder(this)
                       .setTitle("AppGuardControl")
-                      .setMessage("Entrez le code maitre pour administrer les appareils.")
+                      .setMessage("Entrez le code maitre (5972) pour administrer les appareils.")
                       .setView(pinInput)
                       .setCancelable(false)
                       .setPositiveButton("Entrer", null)
