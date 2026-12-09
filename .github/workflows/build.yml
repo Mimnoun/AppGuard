@@ -106,8 +106,8 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 17
-                  versionName = "17.0"
+                  versionCode = 18
+                  versionName = "18.0"
               }
 
               compileOptions {
@@ -1175,8 +1175,9 @@ jobs:
                       }
                   }
                   try {
-                      val intent = Intent(this, AppGuardBlockVpnService::class.java).apply {
-                          if (!hasExpiredVpnRule) action = "STOP_VPN"
+                      val intent = Intent(this, AppGuardBlockVpnService::class.java)
+                      if (!hasExpiredVpnRule) {
+                          intent.action = "STOP_VPN"
                       }
                       startService(intent)
                   } catch (_: Exception) {
@@ -1711,9 +1712,9 @@ jobs:
                               val updated = RuleStorage.loadRules(prefs).map { it.copy(vpnBlockEnabled = false) }
                               if (updated.isNotEmpty()) RuleStorage.saveRules(prefs, updated)
                               try {
-                                  startService(Intent(this, AppGuardBlockVpnService::class.java).apply {
-                                      action = "STOP_VPN"
-                                  })
+                                  val stopIntent = Intent(this@MainActivity, AppGuardBlockVpnService::class.java)
+                                  stopIntent.action = "STOP_VPN"
+                                  startService(stopIntent)
                               } catch (_: Exception) {
                               }
                               triggerBackgroundSync(prefs, statusText)
@@ -1988,9 +1989,9 @@ jobs:
                       refreshUiViews()
                       renderAppRows(searchInput.text?.toString() ?: "")
                       try {
-                          startService(Intent(this, AppGuardBlockVpnService::class.java).apply {
-                              action = "STOP_VPN"
-                          })
+                          val stopIntent = Intent(this@MainActivity, AppGuardBlockVpnService::class.java)
+                          stopIntent.action = "STOP_VPN"
+                          startService(stopIntent)
                       } catch (_: Exception) {
                       }
                       statusText.text = "Toutes les restrictions ont ete levees."
