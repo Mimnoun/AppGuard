@@ -1,4 +1,4 @@
-name: Creer AppGuard et AppGuardControl APK
+Name: Creer AppGuard et AppGuardControl APK
 
 on:
   push:
@@ -155,12 +155,11 @@ jobs:
           cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
           <?xml version="1.0" encoding="utf-8"?>
           <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewClicked|typeViewFocused|typeViewSelected"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewClicked"
               android:accessibilityFeedbackType="feedbackGeneric"
-              android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews|flagRequestFilterKeyEvents"
+              android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
               android:canRetrieveWindowContent="true"
-              android:canRequestFilterKeyEvents="true"
-              android:notificationTimeout="10" />
+              android:notificationTimeout="50" />
           EOF
 
           cat << 'EOF' > app/src/main/AndroidManifest.xml
@@ -629,7 +628,6 @@ jobs:
 
           import android.accessibilityservice.AccessibilityService
           import android.content.Intent
-          import android.view.KeyEvent
           import android.view.accessibility.AccessibilityEvent
           import android.view.accessibility.AccessibilityNodeInfo
 
@@ -672,35 +670,6 @@ jobs:
                       startForegroundService(Intent(this, BlockMonitorService::class.java))
                   } catch (_: Exception) {
                   }
-              }
-
-              override fun onKeyEvent(event: KeyEvent?): Boolean {
-                  if (event == null || UninstallAuthState.isUnlocked()) return false
-
-                  val rootNode = rootInActiveWindow
-                  val rootPkg = rootNode?.packageName?.toString().orEmpty()
-                  if (rootPkg == applicationContext.packageName) {
-                      armedForProtectedApp = false
-                      return false
-                  }
-
-                  val keyCode = event.keyCode
-                  val isConfirmKey = keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
-                      keyCode == KeyEvent.KEYCODE_ENTER ||
-                      keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
-                      keyCode == KeyEvent.KEYCODE_BUTTON_A
-
-                  if (isConfirmKey && rootNode != null) {
-                      val screenText = collectNodeTextFast(rootNode, StringBuilder(), 0).toString().lowercase()
-                      val hasDanger = dangerKeywords.any { screenText.contains(it) } ||
-                          screenText.contains("voulez-vous desinstaller") ||
-                          screenText.contains("do you want to uninstall")
-                      if ((armedForProtectedApp || mentionsAppGuard(screenText)) && hasDanger) {
-                          triggerPinBlockImmediate()
-                          return true
-                      }
-                  }
-                  return false
               }
 
               override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -1728,7 +1697,7 @@ jobs:
                               val updated = RuleStorage.loadRules(prefs).map { it.copy(vpnBlockEnabled = false) }
                               if (updated.isNotEmpty()) RuleStorage.saveRules(prefs, updated)
                               try {
-                                  startService(Intent(this@MainActivity, AppGuardBlockVpnService::class.java).apply {
+                                  startService(Intent(this, AppGuardBlockVpnService::class.java).apply {
                                       action = "STOP_VPN"
                                   })
                               } catch (_: Exception) {
