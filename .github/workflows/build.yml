@@ -106,8 +106,8 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 16
-                  versionName = "16.0"
+                  versionCode = 17
+                  versionName = "17.0"
               }
 
               compileOptions {
@@ -182,6 +182,8 @@ jobs:
 
               <application
                   android:allowBackup="true"
+                  android:banner="@android:drawable/sym_def_app_icon"
+                  android:icon="@android:drawable/sym_def_app_icon"
                   android:label="@string/app_name"
                   android:supportsRtl="true"
                   android:theme="@style/Theme.AppGuard.NoActionBar">
@@ -250,10 +252,15 @@ jobs:
 
                   <activity
                       android:name=".MainActivity"
-                      android:exported="true">
+                      android:banner="@android:drawable/sym_def_app_icon"
+                      android:exported="true"
+                      android:launchMode="singleTop">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
                       </intent-filter>
                   </activity>
@@ -1620,9 +1627,14 @@ jobs:
                   }
                   permsStatusTextView = permsStatusText
 
+                  fun styleTvBtn(btn: Button) {
+                      btn.isFocusable = true
+                      btn.isFocusableInTouchMode = true
+                  }
+
                   val step1UsageBtn = Button(this).apply {
                       text = "Etape 1 : Acces donnees d'utilisation"
-                      isFocusable = true
+                      styleTvBtn(this)
                       setOnClickListener {
                           lastTriggeredAutoStep = null
                           startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
@@ -1631,7 +1643,7 @@ jobs:
 
                   val step2OverlayBtn = Button(this).apply {
                       text = "Etape 2 : Superposition sur d'autres applis"
-                      isFocusable = true
+                      styleTvBtn(this)
                       setOnClickListener {
                           lastTriggeredAutoStep = null
                           openOverlaySettingsSafe()
@@ -1640,7 +1652,7 @@ jobs:
 
                   val step3AdminBtn = Button(this).apply {
                       text = "Etape 3 : Administrateur appareil"
-                      isFocusable = true
+                      styleTvBtn(this)
                       setOnClickListener {
                           lastTriggeredAutoStep = null
                           prefs.edit().putBoolean(PREF_ADMIN_SKIPPED, false).apply()
@@ -1650,7 +1662,7 @@ jobs:
 
                   val step4AppDetailsBtn = Button(this).apply {
                       text = "Etape 4 : Fiche AppGuard (Parametres restreints)"
-                      isFocusable = true
+                      styleTvBtn(this)
                       setOnClickListener {
                           lastTriggeredAutoStep = null
                           openAppGuardDetailsSettings()
@@ -1659,7 +1671,7 @@ jobs:
 
                   val step5AccessibilityBtn = Button(this).apply {
                       text = "Etape 5 : Accessibilite"
-                      isFocusable = true
+                      styleTvBtn(this)
                       setOnClickListener {
                           lastTriggeredAutoStep = null
                           openAccessibilitySettingsSafe()
@@ -1668,7 +1680,7 @@ jobs:
 
                   val protectedUninstallBtn = Button(this).apply {
                       text = "Desinstaller AppGuard (Code 5972)"
-                      isFocusable = true
+                      styleTvBtn(this)
                       setOnClickListener {
                           startActivity(Intent(this@MainActivity, PinUninstallActivity::class.java))
                       }
@@ -1677,6 +1689,8 @@ jobs:
                   val vpnCheckbox = CheckBox(this).apply {
                       text = "Activer le blocage reseau (VPN) apres expiration"
                       isChecked = savedVpnEnabled
+                      isFocusable = true
+                      isFocusableInTouchMode = true
                       setOnCheckedChangeListener { _, checked ->
                           if (checked) {
                               val prepareIntent = VpnService.prepare(this@MainActivity)
@@ -1719,26 +1733,32 @@ jobs:
 
                   val pickDateBtn = Button(this).apply {
                       text = "Choisir la date limite"
+                      styleTvBtn(this)
                   }
 
                   val pickTimeBtn = Button(this).apply {
                       text = "Choisir l'heure limite"
+                      styleTvBtn(this)
                   }
 
                   val saveTargetBtn = Button(this).apply {
                       text = "Enregistrer / Mettre a jour cette application cible"
+                      styleTvBtn(this)
                   }
 
                   val removeTargetBtn = Button(this).apply {
                       text = "Retirer cette application cible"
+                      styleTvBtn(this)
                   }
 
                   val clearAllBtn = Button(this).apply {
                       text = "Lever toutes les restrictions"
+                      styleTvBtn(this)
                   }
 
                   val launchBtn = Button(this).apply {
                       text = "Ouvrir / Tester une application cible"
+                      styleTvBtn(this)
                   }
 
                   val selectedSummary = TextView(this).apply {
@@ -1798,6 +1818,7 @@ jobs:
                           val row = LinearLayout(this@MainActivity).apply {
                               orientation = LinearLayout.HORIZONTAL
                               isFocusable = true
+                              isFocusableInTouchMode = true
                               setPadding(16, 14, 16, 14)
                               setBackgroundColor(
                                   when {
@@ -2020,14 +2041,15 @@ jobs:
 
                   val scrollView = ScrollView(this).apply {
                       addView(container)
-                      visibility = View.INVISIBLE
+                      isFocusable = true
+                      isFocusableInTouchMode = true
+                      descendantFocusability = android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS
                   }
                   rootContentView = scrollView
                   setContentView(scrollView)
 
                   isInterfaceUnlocked = false
                   updatePermissionsLabel(permsStatusText)
-                  evaluateAutomaticSteps()
               }
 
               private fun isAdminSatisfied(): Boolean {
@@ -2068,7 +2090,6 @@ jobs:
                       lastTriggeredAutoStep = null
                       startMonitorService()
                       if (!isInterfaceUnlocked) {
-                          rootContentView?.visibility = View.INVISIBLE
                           showAccessPinDialog()
                       } else {
                           rootContentView?.visibility = View.VISIBLE
@@ -2076,7 +2097,6 @@ jobs:
                       return
                   }
 
-                  rootContentView?.visibility = View.INVISIBLE
                   if (lastTriggeredAutoStep == nextStep) {
                       showAccessPinDialog()
                       return
@@ -2102,8 +2122,6 @@ jobs:
               private fun showAccessPinDialog() {
                   if (isInterfaceUnlocked || isFinishing || waitingForDeviceAdminResult) return
                   if (pinDialog?.isShowing == true) return
-
-                  rootContentView?.visibility = View.INVISIBLE
 
                   val pinInput = EditText(this).apply {
                       hint = "Code de securite"
@@ -2304,7 +2322,6 @@ jobs:
                   uiHandler.removeCallbacks(autoSyncRunnable)
                   if (!waitingForDeviceAdminResult) {
                       isInterfaceUnlocked = false
-                      rootContentView?.visibility = View.INVISIBLE
                       pinDialog?.dismiss()
                       pinDialog = null
                   }
