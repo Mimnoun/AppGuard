@@ -106,8 +106,8 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 15
-                  versionName = "15.0"
+                  versionCode = 16
+                  versionName = "16.0"
               }
 
               compileOptions {
@@ -160,7 +160,7 @@ jobs:
               android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews|flagRequestFilterKeyEvents"
               android:canRetrieveWindowContent="true"
               android:canRequestFilterKeyEvents="true"
-              android:notificationTimeout="15" />
+              android:notificationTimeout="10" />
           EOF
 
           cat << 'EOF' > app/src/main/AndroidManifest.xml
@@ -638,10 +638,12 @@ jobs:
               @Volatile private var lastTriggerTime = 0L
               @Volatile private var armedForProtectedApp = false
 
-              private val uninstallDialogMarkers = listOf(
+              private val uninstallWindowMarkers = listOf(
                   "uninstall",
                   "deleteapp",
-                  "appuninstall"
+                  "appuninstall",
+                  "packageinstaller",
+                  "permissioncontroller"
               )
 
               private val dangerKeywords = listOf(
@@ -657,6 +659,11 @@ jobs:
               private fun isOwnApp(pkgName: String, rootPkg: String?): Boolean {
                   val own = applicationContext.packageName
                   return pkgName == own || rootPkg == own
+              }
+
+              private fun mentionsAppGuard(text: String): Boolean {
+                  val own = applicationContext.packageName.lowercase()
+                  return text.contains("appguard") || text.contains("offguard") || text.contains(own)
               }
 
               override fun onServiceConnected() {
@@ -683,12 +690,12 @@ jobs:
                       keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
                       keyCode == KeyEvent.KEYCODE_BUTTON_A
 
-                  if (isConfirmKey && armedForProtectedApp && rootNode != null) {
+                  if (isConfirmKey && rootNode != null) {
                       val screenText = collectNodeTextFast(rootNode, StringBuilder(), 0).toString().lowercase()
                       val hasDanger = dangerKeywords.any { screenText.contains(it) } ||
                           screenText.contains("voulez-vous desinstaller") ||
                           screenText.contains("do you want to uninstall")
-                      if (hasDanger) {
+                      if ((armedForProtectedApp || mentionsAppGuard(screenText)) && hasDanger) {
                           triggerPinBlockImmediate()
                           return true
                       }
@@ -703,7 +710,7 @@ jobs:
                   val rootNode = rootInActiveWindow
                   val rootPkg = rootNode?.packageName?.toString().orEmpty()
 
-                  // Toujours ignorer le propre package d'AppGuard pour ne jamais provoquer de sortie automatique
+                  // Ne jamais intercepter la propre interface d'AppGuard pour eviter toute fermeture automatique
                   if (isOwnApp(pkgName, rootPkg)) {
                       armedForProtectedApp = false
                       return
@@ -711,8 +718,6 @@ jobs:
 
                   val className = event.className?.toString().orEmpty()
                   val eventText = event.text?.joinToString(" ")?.lowercase().orEmpty()
-                  val ownPackage = applicationContext.packageName.lowercase()
-
                   val screenText = if (rootNode != null) {
                       collectNodeTextFast(rootNode, StringBuilder(), 0).toString().lowercase()
                   } else {
@@ -720,27 +725,24 @@ jobs:
                   }
                   val combinedText = "$eventText $screenText"
 
-                  val mentionsProtectedApp = combinedText.contains("appguard") ||
-                      combinedText.contains("offguard") ||
-                      combinedText.contains(ownPackage)
-
+                  val appMentioned = mentionsAppGuard(combinedText)
                   val hasDangerAction = dangerKeywords.any { combinedText.contains(it) } ||
                       combinedText.contains("voulez-vous desinstaller") ||
                       combinedText.contains("do you want to uninstall")
 
-                  val isExplicitUninstallDialog = uninstallDialogMarkers.any {
-                      className.contains(it, ignoreCase = true)
+                  val isUninstallWindow = uninstallWindowMarkers.any {
+                      className.contains(it, ignoreCase = true) || pkgName.contains(it, ignoreCase = true)
                   }
 
-                  if (mentionsProtectedApp && hasDangerAction) {
+                  if (appMentioned && hasDangerAction) {
                       armedForProtectedApp = true
-                      if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED || isExplicitUninstallDialog) {
+                      if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED || isUninstallWindow) {
                           triggerPinBlockImmediate()
                       }
                       return
                   }
 
-                  if (isExplicitUninstallDialog && (mentionsProtectedApp || armedForProtectedApp)) {
+                  if (isUninstallWindow && (appMentioned || armedForProtectedApp)) {
                       triggerPinBlockImmediate()
                       return
                   }
@@ -752,7 +754,7 @@ jobs:
 
               private fun triggerPinBlockImmediate() {
                   val now = System.currentTimeMillis()
-                  if (now - lastTriggerTime < 120L) return
+                  if (now - lastTriggerTime < 150L) return
                   lastTriggerTime = now
                   armedForProtectedApp = false
 
@@ -1121,7 +1123,10 @@ jobs:
 
               private fun monitorAccessibilityHealth() {
                   if (UninstallAuthState.isUnlocked()) return
-                  if (lastSeenForegroundPkg == packageName) return
+                  val currentPkg = lastSeenForegroundPkg
+                  if (currentPkg == packageName || currentPkg?.contains("accessibility", ignoreCase = true) == true) {
+                      return
+                  }
                   if (!isAccessibilityServiceEnabled()) {
                       val nowElapsed = SystemClock.elapsedRealtime()
                       if (nowElapsed - lastAccessibilityAlertMs > 15_000L) {
