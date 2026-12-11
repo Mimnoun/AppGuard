@@ -106,8 +106,8 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 22
-                  versionName = "22.0"
+                  versionCode = 23
+                  versionName = "23.0"
               }
 
               compileOptions {
@@ -581,10 +581,12 @@ jobs:
 
                       val currentRules = RuleStorage.loadRules(prefs)
                       val firstRule = currentRules.firstOrNull()
+                      val currentAlias = prefs.getString("device_alias", "")?.trim().orEmpty()
+                          .ifEmpty { "${Build.MANUFACTURER} ${Build.MODEL}" }
 
                       val statusPayload = JSONObject().apply {
                           put("device_id", deviceId)
-                          put("device_name", prefs.getString("device_alias", "${Build.MANUFACTURER} ${Build.MODEL}"))
+                          put("device_name", currentAlias)
                           put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
                           put("target_rules", RuleStorage.rulesToJsonArray(currentRules))
                           put("target_package", firstRule?.packageName ?: "")
@@ -673,7 +675,7 @@ jobs:
 
           class AppGuardAdminReceiver : DeviceAdminReceiver() {
               override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
-                  return "Code 5972 requis pour desactiver la protection AppGuard."
+                  return "Autorisation requise pour desactiver la protection AppGuard."
               }
           }
           EOF
@@ -889,7 +891,7 @@ jobs:
                   }
 
                   val subtitle = TextView(this).apply {
-                      text = "Entrez le code 5972 pour desinstaller"
+                      text = "Entrez le code d'autorisation pour desinstaller"
                       textSize = 15f
                       setTextColor(Color.LTGRAY)
                       gravity = Gravity.CENTER
@@ -897,7 +899,7 @@ jobs:
                   }
 
                   val pinInput = EditText(this).apply {
-                      hint = "Code 5972"
+                      hint = "Code d'autorisation"
                       setHintTextColor(Color.GRAY)
                       setTextColor(Color.WHITE)
                       textSize = 20f
@@ -906,7 +908,7 @@ jobs:
                   }
 
                   val confirmBtn = Button(this).apply {
-                      text = "Valider le code 5972"
+                      text = "Valider"
                       setOnClickListener {
                           val entered = pinInput.text.toString().trim()
                           if (entered == UninstallAuthState.UNINSTALL_PIN) {
@@ -915,7 +917,7 @@ jobs:
                               pinInput.text.clear()
                               Toast.makeText(
                                   this@PinUninstallActivity,
-                                  "Code incorrect (requis : 5972)",
+                                  "Code incorrect",
                                   Toast.LENGTH_SHORT
                               ).show()
                           }
@@ -1690,6 +1692,29 @@ jobs:
                       setPadding(0, 8, 0, 8)
                   }
 
+                  val saveAliasBtn = Button(this).apply {
+                      text = "Enregistrer le nom de l'appareil"
+                      isFocusable = true
+                      isFocusableInTouchMode = true
+                      setOnClickListener {
+                          val newAlias = aliasInput.text.toString().trim().ifEmpty { "${Build.MANUFACTURER} ${Build.MODEL}" }
+                          aliasInput.setText(newAlias)
+                          prefs.edit().putString("device_alias", newAlias).apply()
+                          Toast.makeText(this@MainActivity, "Nom enregistre : $newAlias", Toast.LENGTH_SHORT).show()
+                          triggerBackgroundSync(prefs, statusText)
+                      }
+                  }
+
+                  aliasInput.setOnFocusChangeListener { _, hasFocus ->
+                      if (!hasFocus) {
+                          val newAlias = aliasInput.text.toString().trim().ifEmpty { "${Build.MANUFACTURER} ${Build.MODEL}" }
+                          if (newAlias != prefs.getString("device_alias", "")) {
+                              prefs.edit().putString("device_alias", newAlias).apply()
+                              triggerBackgroundSync(prefs, statusText)
+                          }
+                      }
+                  }
+
                   val activeRulesSummary = TextView(this).apply {
                       text = formatActiveRulesSummary(prefs)
                       textSize = 13f
@@ -1764,7 +1789,7 @@ jobs:
                   }
 
                   val protectedUninstallBtn = Button(this).apply {
-                      text = "Desinstaller AppGuard (Code 5972)"
+                      text = "Desinstaller AppGuard"
                       styleTvBtn(this)
                       setOnClickListener {
                           startActivity(Intent(this@MainActivity, PinUninstallActivity::class.java))
@@ -2091,6 +2116,7 @@ jobs:
                       setPadding(28, 36, 28, 36)
                       addView(deviceIdBanner)
                       addView(aliasInput)
+                      addView(saveAliasBtn)
                       addView(statusText)
                       addView(activeRulesSummary)
                       addView(permsStatusText)
@@ -2210,7 +2236,7 @@ jobs:
                   if (pinDialog?.isShowing == true) return
 
                   val pinInput = EditText(this).apply {
-                      hint = "Code de securite"
+                      hint = "Code d'acces"
                       inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
                       maxLines = 1
                       isFocusable = true
@@ -2219,7 +2245,7 @@ jobs:
 
                   val dialog = AlertDialog.Builder(this)
                       .setTitle("Acces AppGuard")
-                      .setMessage("Saisissez le code de securite (5972) pour acceder a l'interface.")
+                      .setMessage("Saisissez le code d'acces pour ouvrir l'interface.")
                       .setView(pinInput)
                       .setCancelable(false)
                       .setPositiveButton("Valider", null)
@@ -3487,6 +3513,25 @@ jobs:
           }
           EOF
 
+          cat << 'EOF' > install_system_tv.sh
+          #!/usr/bin/env bash
+          set -e
+          APK_PATH="${1:-app/build/outputs/apk/debug/app-debug.apk}"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "APK introuvable : $APK_PATH"
+            exit 1
+          fi
+          adb wait-for-device
+          adb root
+          adb remount
+          adb shell "mkdir -p /system/priv-app/AppGuard"
+          adb push "$APK_PATH" /system/priv-app/AppGuard/AppGuard.apk
+          adb shell "chmod 0755 /system/priv-app/AppGuard && chmod 0644 /system/priv-app/AppGuard/AppGuard.apk"
+          adb reboot
+          echo "Installation en application systeme terminee, redemarrage de l'Android TV..."
+          EOF
+          chmod +x install_system_tv.sh
+
       - name: Compiler AppGuard et AppGuardControl
         run: |
           set -e
@@ -3495,16 +3540,17 @@ jobs:
           test -f control/build/outputs/apk/debug/control-debug.apk
           ls -lh app/build/outputs/apk/debug/app-debug.apk control/build/outputs/apk/debug/control-debug.apk
 
-      - name: Televerser les APK dans Artifacts
+      - name: Televerser les APK et script TV dans Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: appguard-suite-apks
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             control/build/outputs/apk/debug/control-debug.apk
+            install_system_tv.sh
           if-no-files-found: error
 
-      - name: Publier la Release avec les 2 APK
+      - name: Publier la Release avec les 2 APK et le script TV
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -3512,8 +3558,9 @@ jobs:
           TAG="build-${{ github.run_number }}"
           APK1="app/build/outputs/apk/debug/app-debug.apk"
           APK2="control/build/outputs/apk/debug/control-debug.apk"
+          SCRIPT_TV="install_system_tv.sh"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK1" "$APK2" --clobber
+            gh release upload "$TAG" "$APK1" "$APK2" "$SCRIPT_TV" --clobber
           else
-            gh release create "$TAG" "$APK1" "$APK2" --title "AppGuard Suite (Run #${{ github.run_number }})" --notes "APK Client (AppGuard) et APK Maitre (AppGuardControl)"
+            gh release create "$TAG" "$APK1" "$APK2" "$SCRIPT_TV" --title "AppGuard Suite (Run #${{ github.run_number }})" --notes "APK Client (AppGuard), APK Maitre (AppGuardControl) et script systeme Android TV"
           fi
