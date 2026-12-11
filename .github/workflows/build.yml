@@ -1,4 +1,4 @@
-name: Creer AppGuard et AppGuardControl APK
+name: Creer AppGuard et AppGuardControl APK (Securise)
 
 on:
   push:
@@ -10,6 +10,10 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   FIREBASE_URL: "https://appcontrol-1e701-default-rtdb.europe-west1.firebasedatabase.app"
+  # Optionnel : ajoutez un secret GitHub FIREBASE_DB_AUTH si votre Realtime Database exige ?auth=TOKEN
+  FIREBASE_DB_AUTH: "${{ secrets.FIREBASE_DB_AUTH }}"
+  # PIN par defaut = 5972 (vous pouvez definir le secret APPGUARD_PIN dans GitHub Secrets)
+  APPGUARD_PIN_RAW: "${{ secrets.APPGUARD_PIN || '5972' }}"
 
 jobs:
   build:
@@ -46,7 +50,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-appguard-dual-gradle-8.7-
 
-      - name: Generer les projets AppGuard et AppGuardControl
+      - name: Generer les projets AppGuard et AppGuardControl securises
         run: |
           set -e
           mkdir -p app/src/main/java/com/example/appexpiration
@@ -55,6 +59,9 @@ jobs:
 
           mkdir -p control/src/main/java/com/example/appguardcontrol
           mkdir -p control/src/main/res/values
+
+          SALT="AppGuard_Salt_2026_v25"
+          PIN_HASH=$(printf "%s%s" "$SALT" "$APPGUARD_PIN_RAW" | sha256sum | awk '{print $1}')
 
           cat << 'EOF' > gradle.properties
           org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
@@ -106,8 +113,19 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 24
-                  versionName = "24.0"
+                  versionCode = 25
+                  versionName = "25.0-sec"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = true
+                      isShrinkResources = false
+                      proguardFiles(
+                          getDefaultProguardFile("proguard-android-optimize.txt"),
+                          "proguard-rules.pro"
+                      )
+                  }
               }
 
               compileOptions {
@@ -125,6 +143,15 @@ jobs:
               implementation("androidx.appcompat:appcompat:1.7.0")
               implementation("com.google.android.material:material:1.12.0")
           }
+          EOF
+
+          cat << 'EOF' > app/proguard-rules.pro
+          -keep class com.example.appexpiration.AppGuardAdminReceiver { *; }
+          -keep class com.example.appexpiration.UninstallGuardService { *; }
+          -keep class com.example.appexpiration.BlockMonitorService { *; }
+          -keep class com.example.appexpiration.AppGuardBlockVpnService { *; }
+          -keep class com.example.appexpiration.BootReceiver { *; }
+          -keep class com.example.appexpiration.PinUninstallActivity { *; }
           EOF
 
           cat << 'EOF' > app/src/main/res/values/strings.xml
@@ -159,7 +186,7 @@ jobs:
               android:accessibilityFeedbackType="feedbackGeneric"
               android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
               android:canRetrieveWindowContent="true"
-              android:notificationTimeout="15" />
+              android:notificationTimeout="20" />
           EOF
 
           cat << 'EOF' > app/src/main/AndroidManifest.xml
@@ -181,7 +208,7 @@ jobs:
               <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
               <application
-                  android:allowBackup="true"
+                  android:allowBackup="false"
                   android:banner="@android:drawable/sym_def_app_icon"
                   android:icon="@android:drawable/sym_def_app_icon"
                   android:label="@string/app_name"
@@ -273,6 +300,76 @@ jobs:
 
           object RemoteConfig {
               const val FIREBASE_BASE_URL = "${FIREBASE_URL}"
+              const val FIREBASE_DB_AUTH = "${FIREBASE_DB_AUTH}"
+              const val PIN_SALT = "${SALT}"
+              const val PIN_SHA256_HEX = "${PIN_HASH}"
+
+              fun buildNodeUrl(pathWithJson: String): String {
+                  val cleanBase = FIREBASE_BASE_URL.trimEnd('/')
+                  val cleanPath = pathWithJson.trimStart('/')
+                  val auth = FIREBASE_DB_AUTH.trim()
+                  return if (auth.isNotEmpty()) {
+                      val sep = if (cleanPath.contains("?")) "&" else "?"
+                      "$cleanBase/$cleanPath${sep}auth=$auth"
+                  } else {
+                      "$cleanBase/$cleanPath"
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/appexpiration/UninstallAuthState.kt
+          package com.example.appexpiration
+
+          import java.security.MessageDigest
+
+          object UninstallAuthState {
+              @Volatile
+              private var unlockUntilMillis: Long = 0L
+
+              @Volatile
+              private var failedAttempts: Int = 0
+
+              @Volatile
+              private var lockedOutUntilMillis: Long = 0L
+
+              private fun sha256Hex(input: String): String {
+                  val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+                  return digest.joinToString("") { "%02x".format(it) }
+              }
+
+              fun verifyPin(enteredPin: String): Boolean {
+                  val now = System.currentTimeMillis()
+                  if (now < lockedOutUntilMillis) return false
+
+                  val candidateHash = sha256Hex(RemoteConfig.PIN_SALT + enteredPin.trim())
+                  val ok = candidateHash.equals(RemoteConfig.PIN_SHA256_HEX, ignoreCase = true)
+                  if (ok) {
+                      failedAttempts = 0
+                      lockedOutUntilMillis = 0L
+                      return true
+                  } else {
+                      failedAttempts += 1
+                      if (failedAttempts >= 5) {
+                          lockedOutUntilMillis = now + 30_000L
+                          failedAttempts = 0
+                      }
+                      return false
+                  }
+              }
+
+              fun remainingLockoutSeconds(): Long {
+                  val diff = lockedOutUntilMillis - System.currentTimeMillis()
+                  return if (diff > 0L) (diff / 1000L) + 1L else 0L
+              }
+
+              fun unlockForUninstall(durationMillis: Long = 60_000L) {
+                  unlockUntilMillis = System.currentTimeMillis() + durationMillis
+              }
+
+              fun isUnlocked(): Boolean {
+                  return System.currentTimeMillis() < unlockUntilMillis
+              }
           }
           EOF
 
@@ -451,21 +548,26 @@ jobs:
                   return generated
               }
 
+              private fun sendJsonMethod(urlStr: String, method: String, payload: String): Int {
+                  val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                      requestMethod = method
+                      setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                      doOutput = true
+                      connectTimeout = 5000
+                      readTimeout = 5000
+                  }
+                  conn.outputStream.use { os ->
+                      os.write(payload.toByteArray(Charsets.UTF_8))
+                  }
+                  val code = conn.responseCode
+                  conn.disconnect()
+                  return code
+              }
+
               fun triggerSelfUninstallFromRemote(context: Context, deviceUrl: String) {
                   UninstallAuthState.unlockForUninstall(120_000L)
                   try {
-                      val resetConn = (URL(deviceUrl).openConnection() as HttpURLConnection).apply {
-                          requestMethod = "PATCH"
-                          setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                          doOutput = true
-                          connectTimeout = 4000
-                          readTimeout = 4000
-                      }
-                      resetConn.outputStream.use { os ->
-                          os.write("{\"remote_uninstall\":false}".toByteArray(Charsets.UTF_8))
-                      }
-                      resetConn.responseCode
-                      resetConn.disconnect()
+                      sendJsonMethod(deviceUrl, "PATCH", "{\"remote_uninstall\":false}")
                   } catch (_: Exception) {
                   }
 
@@ -494,7 +596,7 @@ jobs:
 
                   val prefs = context.getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
                   val deviceId = getOrCreateDeviceId(context)
-                  val deviceUrl = "$baseUrl/devices/$deviceId.json"
+                  val deviceUrl = RemoteConfig.buildNodeUrl("devices/$deviceId.json")
 
                   var serverTime: LocalDateTime? = null
 
@@ -507,8 +609,11 @@ jobs:
                       val code = getConn.responseCode
                       val dateHeader = getConn.getHeaderField("Date")
                       if (!dateHeader.isNullOrBlank()) {
-                          val instant = Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(dateHeader))
-                          serverTime = LocalDateTime.ofInstant(instant, ZoneId.systemDefault())
+                          try {
+                              val instant = Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(dateHeader))
+                              serverTime = LocalDateTime.ofInstant(instant, ZoneId.systemDefault())
+                          } catch (_: Exception) {
+                          }
                       }
                       val body = if (code in 200..299) {
                           getConn.inputStream.bufferedReader().use { it.readText() }
@@ -601,18 +706,7 @@ jobs:
                           put("installed_apps", collectInstalledAppsJson(context))
                       }
 
-                      val patchConn = (URL(deviceUrl).openConnection() as HttpURLConnection).apply {
-                          requestMethod = "PUT"
-                          setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                          doOutput = true
-                          connectTimeout = 5000
-                          readTimeout = 5000
-                      }
-                      patchConn.outputStream.use { os ->
-                          os.write(statusPayload.toString().toByteArray(Charsets.UTF_8))
-                      }
-                      patchConn.responseCode
-                      patchConn.disconnect()
+                      sendJsonMethod(deviceUrl, "PATCH", statusPayload.toString())
                   } catch (_: Exception) {
                   }
 
@@ -647,25 +741,6 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > app/src/main/java/com/example/appexpiration/UninstallAuthState.kt
-          package com.example.appexpiration
-
-          object UninstallAuthState {
-              const val UNINSTALL_PIN = "5972"
-
-              @Volatile
-              private var unlockUntilMillis: Long = 0L
-
-              fun unlockForUninstall(durationMillis: Long = 60_000L) {
-                  unlockUntilMillis = System.currentTimeMillis() + durationMillis
-              }
-
-              fun isUnlocked(): Boolean {
-                  return System.currentTimeMillis() < unlockUntilMillis
-              }
-          }
-          EOF
-
           cat << 'EOF' > app/src/main/java/com/example/appexpiration/AppGuardAdminReceiver.kt
           package com.example.appexpiration
 
@@ -687,6 +762,7 @@ jobs:
           import android.content.Intent
           import android.view.accessibility.AccessibilityEvent
           import android.view.accessibility.AccessibilityNodeInfo
+          import java.text.Normalizer
 
           class UninstallGuardService : AccessibilityService() {
 
@@ -722,13 +798,18 @@ jobs:
                   "effacer le cache", "clear cache"
               )
 
+              private fun normalizeText(raw: String): String {
+                  val decomposed = Normalizer.normalize(raw.lowercase(), Normalizer.Form.NFD)
+                  return decomposed.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+              }
+
               private fun isOwnApp(pkgName: String, rootPkg: String?): Boolean {
                   val own = applicationContext.packageName
                   return pkgName == own || rootPkg == own
               }
 
               private fun mentionsAppGuard(text: String): Boolean {
-                  val own = applicationContext.packageName.lowercase()
+                  val own = normalizeText(applicationContext.packageName)
                   return text.contains("appguard") || text.contains("offguard") || text.contains(own)
               }
 
@@ -739,7 +820,7 @@ jobs:
               }
 
               private fun isTvOrAppSettingsContext(pkgName: String, rootPkg: String?, className: String): Boolean {
-                  val combinedPkg = "${pkgName.lowercase()} ${rootPkg.orEmpty().lowercase()} ${className.lowercase()}"
+                  val combinedPkg = normalizeText("$pkgName ${rootPkg.orEmpty()} $className")
                   return tvAppWindowMarkers.any { combinedPkg.contains(it) }
               }
 
@@ -766,15 +847,13 @@ jobs:
                       className.contains(it, ignoreCase = true) || pkgName.contains(it, ignoreCase = true)
                   }
 
-                  // Verification ultra-rapide sur le noeud source direct de l'evenement
-                  var sourceText = event.text?.joinToString(" ")?.lowercase().orEmpty()
+                  var sourceText = normalizeText(event.text?.joinToString(" ").orEmpty())
                   val srcNode = try { event.source } catch (_: Exception) { null }
                   if (srcNode != null) {
                       val sbSrc = StringBuilder(sourceText)
                       srcNode.text?.let { sbSrc.append(' ').append(it) }
                       srcNode.contentDescription?.let { sbSrc.append(' ').append(it) }
-                      sourceText = sbSrc.toString().lowercase()
-                      srcNode.recycle()
+                      sourceText = normalizeText(sbSrc.toString())
                   }
 
                   if (mentionsAppGuard(sourceText) && containsDangerKeyword(sourceText)) {
@@ -787,7 +866,7 @@ jobs:
                       return
                   }
 
-                  val rootNode = rootInActiveWindow
+                  val rootNode = try { rootInActiveWindow } catch (_: Exception) { null }
                   val rootPkg = rootNode?.packageName?.toString().orEmpty()
                   if (isOwnApp(pkgName, rootPkg)) {
                       armedForProtectedApp = false
@@ -795,7 +874,7 @@ jobs:
                   }
 
                   val screenText = if (rootNode != null) {
-                      collectNodeTextFast(rootNode, StringBuilder(), 0).toString().lowercase()
+                      normalizeText(collectNodeTextFast(rootNode, StringBuilder(), 0).toString())
                   } else {
                       ""
                   }
@@ -836,7 +915,7 @@ jobs:
 
               private fun triggerPinBlockImmediate() {
                   val now = System.currentTimeMillis()
-                  if (now - lastTriggerTime < 50L) return
+                  if (now - lastTriggerTime < 120L) return
                   lastTriggerTime = now
                   armedForProtectedApp = false
 
@@ -867,14 +946,13 @@ jobs:
                   if (node == null || depth > 14) return sb
                   node.text?.let { sb.append(it).append(' ') }
                   node.contentDescription?.let { sb.append(it).append(' ') }
-                  val currentLower = sb.toString().lowercase()
-                  if (mentionsAppGuard(currentLower) && containsDangerKeyword(currentLower)) {
+                  val currentNorm = normalizeText(sb.toString())
+                  if (mentionsAppGuard(currentNorm) && containsDangerKeyword(currentNorm)) {
                       return sb
                   }
                   for (i in 0 until node.childCount) {
                       val child = node.getChild(i) ?: continue
                       collectNodeTextFast(child, sb, depth + 1)
-                      child.recycle()
                   }
                   return sb
               }
@@ -943,8 +1021,18 @@ jobs:
                   val confirmBtn = Button(this).apply {
                       text = "Valider"
                       setOnClickListener {
+                          val lockSec = UninstallAuthState.remainingLockoutSeconds()
+                          if (lockSec > 0L) {
+                              Toast.makeText(
+                                  this@PinUninstallActivity,
+                                  "Trop de tentatives. Patientez ${lockSec}s.",
+                                  Toast.LENGTH_SHORT
+                              ).show()
+                              return@setOnClickListener
+                          }
+
                           val entered = pinInput.text.toString().trim()
-                          if (entered == UninstallAuthState.UNINSTALL_PIN) {
+                          if (UninstallAuthState.verifyPin(entered)) {
                               authorizeAndUninstall()
                           } else {
                               pinInput.text.clear()
@@ -974,10 +1062,13 @@ jobs:
               private fun authorizeAndUninstall() {
                   UninstallAuthState.unlockForUninstall()
 
-                  val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-                  val adminComponent = ComponentName(this, AppGuardAdminReceiver::class.java)
-                  if (dpm.isAdminActive(adminComponent)) {
-                      dpm.removeActiveAdmin(adminComponent)
+                  try {
+                      val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+                      val adminComponent = ComponentName(this, AppGuardAdminReceiver::class.java)
+                      if (dpm != null && dpm.isAdminActive(adminComponent)) {
+                          dpm.removeActiveAdmin(adminComponent)
+                      }
+                  } catch (_: Exception) {
                   }
 
                   val uninstallIntent = Intent(Intent.ACTION_DELETE).apply {
@@ -1158,13 +1249,13 @@ jobs:
                           checkForegroundApp()
                       } catch (_: Exception) {
                       }
-                      handler.postDelayed(this, 100L)
+                      handler.postDelayed(this, 250L)
                   }
               }
 
               override fun onCreate() {
                   super.onCreate()
-                  windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
                   createNotificationChannel()
                   startForeground(101, buildNotification())
                   syncRemoteAsync(force = true)
@@ -2291,8 +2382,14 @@ jobs:
                   dialog.setOnShowListener {
                       pinInput.requestFocus()
                       dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                          val lockSec = UninstallAuthState.remainingLockoutSeconds()
+                          if (lockSec > 0L) {
+                              pinInput.error = "Patientez ${lockSec}s"
+                              return@setOnClickListener
+                          }
+
                           val code = pinInput.text?.toString()?.trim().orEmpty()
-                          if (code == UninstallAuthState.UNINSTALL_PIN) {
+                          if (UninstallAuthState.verifyPin(code)) {
                               isInterfaceUnlocked = true
                               rootContentView?.visibility = View.VISIBLE
                               dialog.dismiss()
@@ -2663,8 +2760,19 @@ jobs:
                   applicationId = "com.example.appguardcontrol"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 8
-                  versionName = "8.0"
+                  versionCode = 9
+                  versionName = "9.0-sec"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = true
+                      isShrinkResources = false
+                      proguardFiles(
+                          getDefaultProguardFile("proguard-android-optimize.txt"),
+                          "proguard-rules.pro"
+                      )
+                  }
               }
 
               compileOptions {
@@ -2682,6 +2790,10 @@ jobs:
               implementation("androidx.appcompat:appcompat:1.7.0")
               implementation("com.google.android.material:material:1.12.0")
           }
+          EOF
+
+          cat << 'EOF' > control/proguard-rules.pro
+          -keep class com.example.appguardcontrol.ControlMainActivity { *; }
           EOF
 
           cat << 'EOF' > control/src/main/res/values/strings.xml
@@ -2706,7 +2818,7 @@ jobs:
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
               <application
-                  android:allowBackup="true"
+                  android:allowBackup="false"
                   android:label="@string/app_name"
                   android:supportsRtl="true"
                   android:theme="@style/Theme.AppGuardControl">
@@ -2728,6 +2840,19 @@ jobs:
 
           object ControlConfig {
               const val FIREBASE_BASE_URL = "${FIREBASE_URL}"
+              const val FIREBASE_DB_AUTH = "${FIREBASE_DB_AUTH}"
+
+              fun buildNodeUrl(pathWithJson: String): String {
+                  val cleanBase = FIREBASE_BASE_URL.trimEnd('/')
+                  val cleanPath = pathWithJson.trimStart('/')
+                  val auth = FIREBASE_DB_AUTH.trim()
+                  return if (auth.isNotEmpty()) {
+                      val sep = if (cleanPath.contains("?")) "&" else "?"
+                      "$cleanBase/$cleanPath${sep}auth=$auth"
+                  } else {
+                      "$cleanBase/$cleanPath"
+                  }
+              }
           }
           EOF
 
@@ -3026,7 +3151,7 @@ jobs:
               }
 
               private fun sendRemoteUninstallCommand(dev: RemoteDevice) {
-                  val baseUrl = ControlConfig.FIREBASE_BASE_URL.trimEnd('/')
+                  val urlStr = ControlConfig.buildNodeUrl("devices/${dev.deviceId}.json")
                   val patchJson = JSONObject().apply {
                       put("remote_uninstall", true)
                   }
@@ -3034,7 +3159,7 @@ jobs:
                   statusHeader.text = "Envoi de la commande de desinstallation vers ${dev.deviceName}..."
                   executor.execute {
                       try {
-                          val conn = (URL("$baseUrl/devices/${dev.deviceId}.json").openConnection() as HttpURLConnection).apply {
+                          val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                               requestMethod = "PATCH"
                               setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                               doOutput = true
@@ -3196,11 +3321,12 @@ jobs:
                       return
                   }
 
+                  val urlStr = ControlConfig.buildNodeUrl("devices.json")
                   statusHeader.text = "Chargement des appareils..."
                   executor.execute {
                       try {
                           val fetchedAtElapsed = SystemClock.elapsedRealtime()
-                          val conn = (URL("$baseUrl/devices.json").openConnection() as HttpURLConnection).apply {
+                          val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                               requestMethod = "GET"
                               connectTimeout = 6000
                               readTimeout = 6000
@@ -3456,7 +3582,7 @@ jobs:
                       return
                   }
 
-                  val baseUrl = ControlConfig.FIREBASE_BASE_URL.trimEnd('/')
+                  val urlStr = ControlConfig.buildNodeUrl("devices/${dev.deviceId}.json")
                   val rulesToSend = if (clearRule) emptyList() else stagedRulesByPkg.values.toList()
 
                   if (!clearRule && rulesToSend.isEmpty()) {
@@ -3505,7 +3631,7 @@ jobs:
                   statusHeader.text = "Envoi des regles vers ${dev.deviceName}..."
                   executor.execute {
                       try {
-                          val conn = (URL("$baseUrl/devices/${dev.deviceId}.json").openConnection() as HttpURLConnection).apply {
+                          val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                               requestMethod = "PATCH"
                               setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                               doOutput = true
