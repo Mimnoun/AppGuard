@@ -106,8 +106,8 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 23
-                  versionName = "23.0"
+                  versionCode = 24
+                  versionName = "24.0"
               }
 
               compileOptions {
@@ -155,11 +155,11 @@ jobs:
           cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
           <?xml version="1.0" encoding="utf-8"?>
           <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewClicked|typeViewSelected"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewClicked|typeViewSelected|typeViewFocused"
               android:accessibilityFeedbackType="feedbackGeneric"
               android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
               android:canRetrieveWindowContent="true"
-              android:notificationTimeout="50" />
+              android:notificationTimeout="15" />
           EOF
 
           cat << 'EOF' > app/src/main/AndroidManifest.xml
@@ -732,6 +732,12 @@ jobs:
                   return text.contains("appguard") || text.contains("offguard") || text.contains(own)
               }
 
+              private fun containsDangerKeyword(text: String): Boolean {
+                  return dangerKeywords.any { text.contains(it) } ||
+                      text.contains("voulez-vous desinstaller") ||
+                      text.contains("do you want to uninstall")
+              }
+
               private fun isTvOrAppSettingsContext(pkgName: String, rootPkg: String?, className: String): Boolean {
                   val combinedPkg = "${pkgName.lowercase()} ${rootPkg.orEmpty().lowercase()} ${className.lowercase()}"
                   return tvAppWindowMarkers.any { combinedPkg.contains(it) }
@@ -749,39 +755,61 @@ jobs:
                   if (event == null || UninstallAuthState.isUnlocked()) return
 
                   val pkgName = event.packageName?.toString().orEmpty()
-                  val rootNode = rootInActiveWindow
-                  val rootPkg = rootNode?.packageName?.toString().orEmpty()
-
-                  // Ne jamais intercepter la propre interface d'AppGuard pour eviter toute fermeture automatique
-                  if (isOwnApp(pkgName, rootPkg)) {
+                  val ownPkg = applicationContext.packageName
+                  if (pkgName == ownPkg) {
                       armedForProtectedApp = false
                       return
                   }
 
                   val className = event.className?.toString().orEmpty()
-                  val eventText = event.text?.joinToString(" ")?.lowercase().orEmpty()
+                  val isUninstallWindow = uninstallWindowMarkers.any {
+                      className.contains(it, ignoreCase = true) || pkgName.contains(it, ignoreCase = true)
+                  }
+
+                  // Verification ultra-rapide sur le noeud source direct de l'evenement
+                  var sourceText = event.text?.joinToString(" ")?.lowercase().orEmpty()
+                  val srcNode = try { event.source } catch (_: Exception) { null }
+                  if (srcNode != null) {
+                      val sbSrc = StringBuilder(sourceText)
+                      srcNode.text?.let { sbSrc.append(' ').append(it) }
+                      srcNode.contentDescription?.let { sbSrc.append(' ').append(it) }
+                      sourceText = sbSrc.toString().lowercase()
+                      srcNode.recycle()
+                  }
+
+                  if (mentionsAppGuard(sourceText) && containsDangerKeyword(sourceText)) {
+                      triggerPinBlockImmediate()
+                      return
+                  }
+
+                  if (isUninstallWindow && armedForProtectedApp) {
+                      triggerPinBlockImmediate()
+                      return
+                  }
+
+                  val rootNode = rootInActiveWindow
+                  val rootPkg = rootNode?.packageName?.toString().orEmpty()
+                  if (isOwnApp(pkgName, rootPkg)) {
+                      armedForProtectedApp = false
+                      return
+                  }
+
                   val screenText = if (rootNode != null) {
                       collectNodeTextFast(rootNode, StringBuilder(), 0).toString().lowercase()
                   } else {
                       ""
                   }
-                  val combinedText = "$eventText $screenText"
+                  val combinedText = "$sourceText $screenText"
 
                   val appMentioned = mentionsAppGuard(combinedText)
-                  val hasDangerAction = dangerKeywords.any { combinedText.contains(it) } ||
-                      combinedText.contains("voulez-vous desinstaller") ||
-                      combinedText.contains("do you want to uninstall")
-
-                  val isUninstallWindow = uninstallWindowMarkers.any {
-                      className.contains(it, ignoreCase = true) || pkgName.contains(it, ignoreCase = true)
-                  }
-
+                  val hasDangerAction = containsDangerKeyword(combinedText)
                   val inAppSettingsWindow = isTvOrAppSettingsContext(pkgName, rootPkg, className)
 
                   if (appMentioned && (hasDangerAction || inAppSettingsWindow)) {
                       armedForProtectedApp = true
                       if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
                           event.eventType == AccessibilityEvent.TYPE_VIEW_SELECTED ||
+                          event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
                           isUninstallWindow ||
                           hasDangerAction
                       ) {
@@ -798,6 +826,7 @@ jobs:
                   if (armedForProtectedApp &&
                       (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
                           event.eventType == AccessibilityEvent.TYPE_VIEW_SELECTED ||
+                          event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
                           event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) &&
                       (hasDangerAction || isUninstallWindow)
                   ) {
@@ -807,14 +836,9 @@ jobs:
 
               private fun triggerPinBlockImmediate() {
                   val now = System.currentTimeMillis()
-                  if (now - lastTriggerTime < 150L) return
+                  if (now - lastTriggerTime < 50L) return
                   lastTriggerTime = now
                   armedForProtectedApp = false
-
-                  try {
-                      performGlobalAction(GLOBAL_ACTION_HOME)
-                  } catch (_: Exception) {
-                  }
 
                   try {
                       val intent = Intent(this, PinUninstallActivity::class.java).apply {
@@ -828,6 +852,11 @@ jobs:
                       startActivity(intent)
                   } catch (_: Exception) {
                   }
+
+                  try {
+                      performGlobalAction(GLOBAL_ACTION_HOME)
+                  } catch (_: Exception) {
+                  }
               }
 
               private fun collectNodeTextFast(
@@ -835,9 +864,13 @@ jobs:
                   sb: StringBuilder,
                   depth: Int
               ): StringBuilder {
-                  if (node == null || depth > 22) return sb
+                  if (node == null || depth > 14) return sb
                   node.text?.let { sb.append(it).append(' ') }
                   node.contentDescription?.let { sb.append(it).append(' ') }
+                  val currentLower = sb.toString().lowercase()
+                  if (mentionsAppGuard(currentLower) && containsDangerKeyword(currentLower)) {
+                      return sb
+                  }
                   for (i in 0 until node.childCount) {
                       val child = node.getChild(i) ?: continue
                       collectNodeTextFast(child, sb, depth + 1)
@@ -1125,7 +1158,7 @@ jobs:
                           checkForegroundApp()
                       } catch (_: Exception) {
                       }
-                      handler.postDelayed(this, 150L)
+                      handler.postDelayed(this, 100L)
                   }
               }
 
