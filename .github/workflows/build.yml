@@ -106,8 +106,8 @@ jobs:
                   applicationId = "com.example.appexpiration"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 18
-                  versionName = "18.0"
+                  versionCode = 22
+                  versionName = "22.0"
               }
 
               compileOptions {
@@ -155,7 +155,7 @@ jobs:
           cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
           <?xml version="1.0" encoding="utf-8"?>
           <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewClicked"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewClicked|typeViewSelected"
               android:accessibilityFeedbackType="feedbackGeneric"
               android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
               android:canRetrieveWindowContent="true"
@@ -417,9 +417,13 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/example/appexpiration/RemoteSyncHelper.kt
           package com.example.appexpiration
 
+          import android.app.admin.DevicePolicyManager
+          import android.content.ComponentName
           import android.content.Context
+          import android.content.Intent
           import android.content.pm.ApplicationInfo
           import android.content.pm.PackageManager
+          import android.net.Uri
           import android.os.Build
           import android.provider.Settings
           import org.json.JSONArray
@@ -445,6 +449,43 @@ jobs:
                   val generated = "AG-" + androidId.takeLast(6).uppercase(Locale.US)
                   prefs.edit().putString("device_id", generated).apply()
                   return generated
+              }
+
+              fun triggerSelfUninstallFromRemote(context: Context, deviceUrl: String) {
+                  UninstallAuthState.unlockForUninstall(120_000L)
+                  try {
+                      val resetConn = (URL(deviceUrl).openConnection() as HttpURLConnection).apply {
+                          requestMethod = "PATCH"
+                          setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                          doOutput = true
+                          connectTimeout = 4000
+                          readTimeout = 4000
+                      }
+                      resetConn.outputStream.use { os ->
+                          os.write("{\"remote_uninstall\":false}".toByteArray(Charsets.UTF_8))
+                      }
+                      resetConn.responseCode
+                      resetConn.disconnect()
+                  } catch (_: Exception) {
+                  }
+
+                  try {
+                      val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+                      val adminComponent = ComponentName(context, AppGuardAdminReceiver::class.java)
+                      if (dpm != null && dpm.isAdminActive(adminComponent)) {
+                          dpm.removeActiveAdmin(adminComponent)
+                      }
+                  } catch (_: Exception) {
+                  }
+
+                  try {
+                      val intent = Intent(Intent.ACTION_DELETE).apply {
+                          data = Uri.parse("package:${context.packageName}")
+                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      }
+                      context.startActivity(intent)
+                  } catch (_: Exception) {
+                  }
               }
 
               fun syncWithServer(context: Context): LocalDateTime? {
@@ -478,6 +519,12 @@ jobs:
 
                       if (body.isNotBlank() && body != "null") {
                           val json = JSONObject(body)
+                          val remoteUninstall = json.optBoolean("remote_uninstall", false)
+                          if (remoteUninstall) {
+                              triggerSelfUninstallFromRemote(context, deviceUrl)
+                              return serverTime
+                          }
+
                           val remoteClearRule = json.optBoolean("clear_rule", false)
                           val remoteVpn = json.optBoolean("vpn_block_enabled", prefs.getBoolean("vpn_block_enabled", false))
                           val remoteForceBlock = json.optBoolean("force_block", false)
@@ -547,6 +594,7 @@ jobs:
                           put("vpn_block_enabled", currentRules.any { it.vpnBlockEnabled } || prefs.getBoolean("vpn_block_enabled", false))
                           put("force_block", firstRule?.forceBlock ?: false)
                           put("clear_rule", false)
+                          put("remote_uninstall", false)
                           put("last_seen", (serverTime ?: LocalDateTime.now()).format(formatter))
                           put("installed_apps", collectInstalledAppsJson(context))
                       }
@@ -651,14 +699,25 @@ jobs:
                   "permissioncontroller"
               )
 
+              private val tvAppWindowMarkers = listOf(
+                  "applications",
+                  "manageapplications",
+                  "appinfo",
+                  "appdetails",
+                  "tv.settings",
+                  "settings"
+              )
+
               private val dangerKeywords = listOf(
                   "desinstaller", "uninstall",
                   "desactiver", "deactivate",
                   "forcer l'arret", "force stop",
+                  "forcer l arret",
                   "administrateur", "device admin",
                   "supprimer cette application",
                   "supprimer", "remove",
-                  "effacer les donnees", "clear data"
+                  "effacer les donnees", "clear data",
+                  "effacer le cache", "clear cache"
               )
 
               private fun isOwnApp(pkgName: String, rootPkg: String?): Boolean {
@@ -669,6 +728,11 @@ jobs:
               private fun mentionsAppGuard(text: String): Boolean {
                   val own = applicationContext.packageName.lowercase()
                   return text.contains("appguard") || text.contains("offguard") || text.contains(own)
+              }
+
+              private fun isTvOrAppSettingsContext(pkgName: String, rootPkg: String?, className: String): Boolean {
+                  val combinedPkg = "${pkgName.lowercase()} ${rootPkg.orEmpty().lowercase()} ${className.lowercase()}"
+                  return tvAppWindowMarkers.any { combinedPkg.contains(it) }
               }
 
               override fun onServiceConnected() {
@@ -710,9 +774,15 @@ jobs:
                       className.contains(it, ignoreCase = true) || pkgName.contains(it, ignoreCase = true)
                   }
 
-                  if (appMentioned && hasDangerAction) {
+                  val inAppSettingsWindow = isTvOrAppSettingsContext(pkgName, rootPkg, className)
+
+                  if (appMentioned && (hasDangerAction || inAppSettingsWindow)) {
                       armedForProtectedApp = true
-                      if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED || isUninstallWindow) {
+                      if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+                          event.eventType == AccessibilityEvent.TYPE_VIEW_SELECTED ||
+                          isUninstallWindow ||
+                          hasDangerAction
+                      ) {
                           triggerPinBlockImmediate()
                       }
                       return
@@ -723,7 +793,12 @@ jobs:
                       return
                   }
 
-                  if (armedForProtectedApp && event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && hasDangerAction) {
+                  if (armedForProtectedApp &&
+                      (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+                          event.eventType == AccessibilityEvent.TYPE_VIEW_SELECTED ||
+                          event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) &&
+                      (hasDangerAction || isUninstallWindow)
+                  ) {
                       triggerPinBlockImmediate()
                   }
               }
@@ -758,7 +833,7 @@ jobs:
                   sb: StringBuilder,
                   depth: Int
               ): StringBuilder {
-                  if (node == null || depth > 18) return sb
+                  if (node == null || depth > 22) return sb
                   node.text?.let { sb.append(it).append(' ') }
                   node.contentDescription?.let { sb.append(it).append(' ') }
                   for (i in 0 until node.childCount) {
@@ -1523,7 +1598,7 @@ jobs:
                   const val REQUEST_VPN_CODE = 2041
                   const val REQUEST_DEVICE_ADMIN_CODE = 2042
                   const val PREF_ADMIN_SKIPPED = "device_admin_skipped_or_unsupported"
-                  const val PREF_STEP4_VISITED = "step4_app_details_visited"
+                  const val PREF_STEP5_APPS_VISITED = "step5_applications_visited"
               }
 
               private val executor = Executors.newSingleThreadExecutor()
@@ -1661,17 +1736,26 @@ jobs:
                       }
                   }
 
-                  val step4AppDetailsBtn = Button(this).apply {
-                      text = "Etape 4 : Fiche AppGuard (Parametres restreints)"
+                  val step4AccessibilityBtn = Button(this).apply {
+                      text = "Etape 4 : Accessibilite"
                       styleTvBtn(this)
                       setOnClickListener {
                           lastTriggeredAutoStep = null
-                          openAppGuardDetailsSettings()
+                          openAccessibilitySettingsSafe()
                       }
                   }
 
-                  val step5AccessibilityBtn = Button(this).apply {
-                      text = "Etape 5 : Accessibilite"
+                  val step5ApplicationsBtn = Button(this).apply {
+                      text = "Etape 5 : Parametres puis Applications"
+                      styleTvBtn(this)
+                      setOnClickListener {
+                          lastTriggeredAutoStep = null
+                          openApplicationsMenuSafe()
+                      }
+                  }
+
+                  val step6AccessibilityBtn = Button(this).apply {
+                      text = "Etape 6 : Accessibilite"
                       styleTvBtn(this)
                       setOnClickListener {
                           lastTriggeredAutoStep = null
@@ -2013,8 +2097,9 @@ jobs:
                       addView(step1UsageBtn)
                       addView(step2OverlayBtn)
                       addView(step3AdminBtn)
-                      addView(step4AppDetailsBtn)
-                      addView(step5AccessibilityBtn)
+                      addView(step4AccessibilityBtn)
+                      addView(step5ApplicationsBtn)
+                      addView(step6AccessibilityBtn)
                       addView(vpnCheckbox)
                       addView(TextView(this@MainActivity).apply {
                           text = "1. Choisir une application pour definir sa date limite :"
@@ -2059,9 +2144,9 @@ jobs:
                   return prefs.getBoolean(PREF_ADMIN_SKIPPED, false)
               }
 
-              private fun isStep4Done(): Boolean {
+              private fun isStep5ApplicationsDone(): Boolean {
                   val prefs = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
-                  return prefs.getBoolean(PREF_STEP4_VISITED, false)
+                  return prefs.getBoolean(PREF_STEP5_APPS_VISITED, false)
               }
 
               private fun computeNextMissingStep(): String? {
@@ -2069,8 +2154,8 @@ jobs:
                       !hasUsageStatsPermission() -> "STEP1_USAGE"
                       !Settings.canDrawOverlays(this) -> "STEP2_OVERLAY"
                       !isAdminSatisfied() -> "STEP3_ADMIN"
-                      !isStep4Done() -> "STEP4_APP_DETAILS"
-                      !isAccessibilityServiceEnabled() -> "STEP5_ACCESSIBILITY"
+                      !isStep5ApplicationsDone() -> "STEP5_APPLICATIONS"
+                      !isAccessibilityServiceEnabled() -> "STEP6_ACCESSIBILITY"
                       else -> null
                   }
               }
@@ -2078,10 +2163,10 @@ jobs:
               private fun evaluateAutomaticSteps() {
                   if (isFinishing || waitingForDeviceAdminResult) return
 
-                  if (pendingAutoStep == "STEP4_APP_DETAILS") {
+                  if (pendingAutoStep == "STEP5_APPLICATIONS") {
                       getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
                           .edit()
-                          .putBoolean(PREF_STEP4_VISITED, true)
+                          .putBoolean(PREF_STEP5_APPS_VISITED, true)
                           .apply()
                   }
                   pendingAutoStep = null
@@ -2115,8 +2200,8 @@ jobs:
                       }
                       "STEP2_OVERLAY" -> openOverlaySettingsSafe()
                       "STEP3_ADMIN" -> launchDeviceAdminPrompt()
-                      "STEP4_APP_DETAILS" -> openAppGuardDetailsSettings()
-                      "STEP5_ACCESSIBILITY" -> openAccessibilitySettingsSafe()
+                      "STEP5_APPLICATIONS" -> openApplicationsMenuSafe()
+                      "STEP6_ACCESSIBILITY" -> openAccessibilitySettingsSafe()
                   }
               }
 
@@ -2217,22 +2302,15 @@ jobs:
                   }
               }
 
-              private fun openAppGuardDetailsSettings() {
+              private fun openApplicationsMenuSafe() {
                   getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE)
                       .edit()
-                      .putBoolean(PREF_STEP4_VISITED, true)
+                      .putBoolean(PREF_STEP5_APPS_VISITED, true)
                       .apply()
                   try {
-                      val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                          data = Uri.parse("package:$packageName")
-                      }
-                      startActivity(intent)
+                      startActivity(Intent(Settings.ACTION_APPLICATION_SETTINGS))
                   } catch (_: Exception) {
-                      try {
-                          startActivity(Intent(Settings.ACTION_APPLICATION_SETTINGS))
-                      } catch (_: Exception) {
-                          openSettingsFallback()
-                      }
+                      openSettingsFallback()
                   }
               }
 
@@ -2342,8 +2420,8 @@ jobs:
                   val hasOverlay = Settings.canDrawOverlays(this)
                   val hasAdmin = dpm.isAdminActive(adminComponent)
                   val adminSkipped = getSharedPreferences("appguard_prefs", Context.MODE_PRIVATE).getBoolean(PREF_ADMIN_SKIPPED, false)
-                  val hasStep4 = isStep4Done()
                   val hasAcc = isAccessibilityServiceEnabled()
+                  val hasStep5 = isStep5ApplicationsDone()
                   val uLabel = if (hasUsage) "OK" else "OFF"
                   val oLabel = if (hasOverlay) "OK" else "OFF"
                   val adLabel = when {
@@ -2351,9 +2429,9 @@ jobs:
                       adminSkipped -> "TV-SKIP"
                       else -> "OFF"
                   }
-                  val s4Label = if (hasStep4) "OK" else "OFF"
                   val acLabel = if (hasAcc) "OK" else "OFF"
-                  target.text = "E1[$uLabel] | E2[$oLabel] | E3[$adLabel] | E4[$s4Label] | E5[$acLabel]"
+                  val s5Label = if (hasStep5) "OK" else "OFF"
+                  target.text = "E1[$uLabel] | E2[$oLabel] | E3[$adLabel] | E4[$acLabel] | E5[$s5Label] | E6[$acLabel]"
               }
 
               private fun hasUsageStatsPermission(): Boolean {
@@ -2526,8 +2604,8 @@ jobs:
                   applicationId = "com.example.appguardcontrol"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 6
-                  versionName = "6.0"
+                  versionCode = 8
+                  versionName = "8.0"
               }
 
               compileOptions {
@@ -2591,7 +2669,6 @@ jobs:
 
           object ControlConfig {
               const val FIREBASE_BASE_URL = "${FIREBASE_URL}"
-              const val MASTER_PIN = "5972"
           }
           EOF
 
@@ -2605,8 +2682,6 @@ jobs:
           import android.os.Handler
           import android.os.Looper
           import android.os.SystemClock
-          import android.text.InputType
-          import android.view.View
           import android.widget.Button
           import android.widget.CheckBox
           import android.widget.EditText
@@ -2676,10 +2751,6 @@ jobs:
 
               private val deviceCountdownViews = mutableMapOf<String, TextView>()
 
-              private var rootContentView: View? = null
-              private var lockDialog: AlertDialog? = null
-              private var isUnlocked: Boolean = false
-
               private lateinit var statusHeader: TextView
               private lateinit var devicesContainer: LinearLayout
               private lateinit var selectedDeviceTitle: TextView
@@ -2694,7 +2765,7 @@ jobs:
 
               private val liveTickRunnable = object : Runnable {
                   override fun run() {
-                      if (isUnlocked && devicesList.isNotEmpty()) {
+                      if (devicesList.isNotEmpty()) {
                           updateAllDeviceCountdowns()
                       }
                       handler.postDelayed(this, 1000L)
@@ -2712,7 +2783,7 @@ jobs:
                   }
 
                   statusHeader = TextView(this).apply {
-                      text = "Appuyez sur Actualiser pour charger les appareils connectes."
+                      text = "Chargement des appareils connectes..."
                       textSize = 13f
                       setPadding(0, 0, 0, 12)
                   }
@@ -2823,6 +2894,12 @@ jobs:
                       setOnClickListener { pushRuleToSelectedDevice(clearRule = true) }
                   }
 
+                  val uninstallRemoteBtn = Button(this).apply {
+                      text = "Desinstaller AppGuard sur cet appareil"
+                      setTextColor(Color.parseColor("#EF4444"))
+                      setOnClickListener { confirmAndTriggerRemoteUninstall() }
+                  }
+
                   val mainLayout = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       setPadding(28, 36, 28, 36)
@@ -2855,35 +2932,80 @@ jobs:
                       addView(removeStagedBtn)
                       addView(sendRuleBtn)
                       addView(clearRuleBtn)
+                      addView(uninstallRemoteBtn)
                   }
 
                   val scroll = ScrollView(this).apply {
                       addView(mainLayout)
-                      visibility = View.INVISIBLE
                   }
-                  rootContentView = scroll
                   setContentView(scroll)
 
                   handler.post(liveTickRunnable)
-                  showMasterPinDialog()
+                  loadDevicesFromServer()
               }
 
               override fun onResume() {
                   super.onResume()
-                  if (!isUnlocked) {
-                      rootContentView?.visibility = View.INVISIBLE
-                      showMasterPinDialog()
-                  } else {
-                      updateAllDeviceCountdowns()
-                  }
+                  updateAllDeviceCountdowns()
               }
 
-              override fun onStop() {
-                  super.onStop()
-                  isUnlocked = false
-                  rootContentView?.visibility = View.INVISIBLE
-                  lockDialog?.dismiss()
-                  lockDialog = null
+              private fun confirmAndTriggerRemoteUninstall() {
+                  val dev = selectedDevice
+                  if (dev == null) {
+                      Toast.makeText(this, "Selectionnez d'abord un appareil dans la liste.", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+
+                  AlertDialog.Builder(this)
+                      .setTitle("Desinstaller AppGuard")
+                      .setMessage("Envoyer la demande de desinstallation d'AppGuard sur ${dev.deviceName} [${dev.deviceId}] ?")
+                      .setPositiveButton("Desinstaller") { _, _ ->
+                          sendRemoteUninstallCommand(dev)
+                      }
+                      .setNegativeButton("Annuler", null)
+                      .show()
+              }
+
+              private fun sendRemoteUninstallCommand(dev: RemoteDevice) {
+                  val baseUrl = ControlConfig.FIREBASE_BASE_URL.trimEnd('/')
+                  val patchJson = JSONObject().apply {
+                      put("remote_uninstall", true)
+                  }
+
+                  statusHeader.text = "Envoi de la commande de desinstallation vers ${dev.deviceName}..."
+                  executor.execute {
+                      try {
+                          val conn = (URL("$baseUrl/devices/${dev.deviceId}.json").openConnection() as HttpURLConnection).apply {
+                              requestMethod = "PATCH"
+                              setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                              doOutput = true
+                              connectTimeout = 6000
+                              readTimeout = 6000
+                          }
+                          conn.outputStream.use { os ->
+                              os.write(patchJson.toString().toByteArray(Charsets.UTF_8))
+                          }
+                          val code = conn.responseCode
+                          conn.disconnect()
+
+                          runOnUiThread {
+                              if (code in 200..299) {
+                                  Toast.makeText(
+                                      this,
+                                      "Commande de desinstallation envoyee a ${dev.deviceName}",
+                                      Toast.LENGTH_LONG
+                                  ).show()
+                                  statusHeader.text = "Commande de desinstallation envoyee a ${dev.deviceName}."
+                              } else {
+                                  statusHeader.text = "Echec HTTP ($code) lors de l'envoi."
+                              }
+                          }
+                      } catch (e: Exception) {
+                          runOnUiThread {
+                              statusHeader.text = "Erreur reseau : ${e.message}"
+                          }
+                      }
+                  }
               }
 
               private fun refreshStagedSummary() {
@@ -3006,43 +3128,6 @@ jobs:
                   for (dev in devicesList) {
                       deviceCountdownViews[dev.deviceId]?.text = "Statut cibles : ${formatDeviceCountdown(dev)}"
                   }
-              }
-
-              private fun showMasterPinDialog() {
-                  if (isUnlocked || lockDialog?.isShowing == true || isFinishing) return
-
-                  val pinInput = EditText(this).apply {
-                      hint = "Code Maitre (5972)"
-                      inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-                      maxLines = 1
-                  }
-
-                  val dialog = AlertDialog.Builder(this)
-                      .setTitle("AppGuardControl")
-                      .setMessage("Entrez le code maitre (5972) pour administrer les appareils.")
-                      .setView(pinInput)
-                      .setCancelable(false)
-                      .setPositiveButton("Entrer", null)
-                      .setNegativeButton("Quitter") { _, _ -> finish() }
-                      .create()
-
-                  dialog.setOnShowListener {
-                      dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                          if (pinInput.text?.toString()?.trim() == ControlConfig.MASTER_PIN) {
-                              isUnlocked = true
-                              rootContentView?.visibility = View.VISIBLE
-                              dialog.dismiss()
-                              lockDialog = null
-                              loadDevicesFromServer()
-                          } else {
-                              pinInput.error = "Code incorrect"
-                              pinInput.text?.clear()
-                          }
-                      }
-                  }
-
-                  lockDialog = dialog
-                  dialog.show()
               }
 
               private fun loadDevicesFromServer() {
@@ -3207,7 +3292,7 @@ jobs:
                       card.setOnClickListener { selectDevice(dev) }
 
                       devicesContainer.addView(card)
-                      devicesContainer.addView(View(this).apply {
+                      devicesContainer.addView(android.view.View(this).apply {
                           layoutParams = LinearLayout.LayoutParams(
                               LinearLayout.LayoutParams.MATCH_PARENT,
                               12
@@ -3397,8 +3482,6 @@ jobs:
               override fun onDestroy() {
                   super.onDestroy()
                   handler.removeCallbacks(liveTickRunnable)
-                  lockDialog?.dismiss()
-                  lockDialog = null
                   executor.shutdownNow()
               }
           }
